@@ -52,6 +52,9 @@ jobs:
         run: |
           mkdir -p Payload
           ditto "${RUNNER_TEMP}/bridge/Build/Products/Release-iphoneos/Bridge.app" Payload/Bridge.app
+          info=Payload/Bridge.app/Info.plist
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")"
           /usr/bin/zip -q -r Bridge-iOS-unsigned.ipa Payload
           /usr/bin/unzip -tq Bridge-iOS-unsigned.ipa
       - uses: actions/upload-artifact@v4
