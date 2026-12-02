@@ -29,7 +29,7 @@ sed 's/<manifest xmlns:/<manifest package="app.localbridge.relay" xmlns:/' \
     "$app/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 "$tools/aapt2" compile --dir "$app/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$work/AndroidManifest.xml" \
-    --min-sdk-version 33 --target-sdk-version 35 --version-code 8 --version-name 0.7.1 \
+    --min-sdk-version 33 --target-sdk-version 35 --version-code 9 --version-name 0.7.2 \
     --java "$work/generated" -o "$work/unsigned.apk" "$work/resources.zip"
 
 mapfile -d '' sources < <(find "$app/java" "$work/generated" -name '*.java' -print0)
