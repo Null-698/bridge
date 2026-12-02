@@ -47,12 +47,12 @@ struct BridgeView: View {
 
         var id: Self { self }
 
-        var title: LocalizedStringKey {
+        var title: String {
             switch self {
-            case .calls: "Calls"
-            case .contacts: "Contacts"
-            case .messages: "Messages"
-            case .settings: "Settings"
+            case .calls: String(localized: "Calls")
+            case .contacts: String(localized: "Contacts")
+            case .messages: String(localized: "Messages")
+            case .settings: String(localized: "Settings")
             }
         }
 
@@ -92,9 +92,13 @@ struct BridgeView: View {
                 NavigationStack {
                     tabRoot(item)
                 }
+                .toolbar(.hidden, for: .tabBar)
                 .tabItem { Label(item.title, systemImage: item.icon) }
                 .tag(item)
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            bottomNavigation
         }
         .accessibilityHidden(keypadOpen)
         .allowsHitTesting(!keypadOpen)
@@ -158,24 +162,88 @@ struct BridgeView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if focusedCall != nil && !callScreen { resumeCallBar }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button("Open keypad", systemImage: "circle.grid.3x3.fill") { keypadOpen = true }
-                    .labelStyle(.iconOnly)
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 54, height: 54)
-                    .background(.regularMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(BridgePalette.line.opacity(0.45), lineWidth: 0.5) }
-                    .contentShape(Circle())
-                    .buttonStyle(.plain)
-                    .foregroundStyle(BridgePalette.accent)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 5)
-            }
             .background { BridgeCanvas() }
             .navigationTitle(item == .settings ? item.title : "")
             .navigationBarTitleDisplayMode(item == .settings ? .large : .inline)
             .toolbar(item == .settings ? .visible : .hidden, for: .navigationBar)
+    }
+
+    private var bottomNavigation: some View {
+        Group {
+            if #available(iOS 26, *) {
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        tabBar.glassEffect()
+                        keypadButton.glassEffect(.regular.interactive(), in: .circle)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    tabBar.background(.regularMaterial, in: Capsule())
+                    keypadButton.background(.regularMaterial, in: Circle())
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+    }
+
+    private var tabBar: some View {
+        NativeTabBar(selection: $tab)
+            .frame(maxWidth: .infinity)
+            .frame(height: 56)
+    }
+
+    private var keypadButton: some View {
+        Button("Open keypad", systemImage: "circle.grid.3x3.fill") { keypadOpen = true }
+            .labelStyle(.iconOnly)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(BridgePalette.accent)
+            .frame(width: 56, height: 56)
+            .contentShape(Circle())
+            .buttonStyle(.plain)
+    }
+
+    private struct NativeTabBar: UIViewRepresentable {
+        @Binding var selection: Tab
+
+        func makeCoordinator() -> Coordinator {
+            Coordinator(selection: $selection)
+        }
+
+        func makeUIView(context: Context) -> UITabBar {
+            let bar = UITabBar()
+            let appearance = UITabBarAppearance()
+            appearance.configureWithTransparentBackground()
+            bar.standardAppearance = appearance
+            bar.scrollEdgeAppearance = appearance
+            bar.itemPositioning = .fill
+            bar.tintColor = .systemBlue
+            bar.unselectedItemTintColor = .secondaryLabel
+            bar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            bar.items = Tab.allCases.enumerated().map { index, tab in
+                UITabBarItem(title: tab.title, image: UIImage(systemName: tab.icon), tag: index)
+            }
+            bar.delegate = context.coordinator
+            return bar
+        }
+
+        func updateUIView(_ bar: UITabBar, context: Context) {
+            context.coordinator.selection = $selection
+            bar.selectedItem = bar.items?.first { Tab.allCases[$0.tag] == selection }
+        }
+
+        final class Coordinator: NSObject, UITabBarDelegate {
+            var selection: Binding<Tab>
+
+            init(selection: Binding<Tab>) {
+                self.selection = selection
+            }
+
+            func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+                selection.wrappedValue = Tab.allCases[item.tag]
+            }
+        }
     }
 
     @ViewBuilder
