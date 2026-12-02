@@ -1,0 +1,106 @@
+name: Capture Bridge UI
+on:
+  push:
+    branches: [bridge-ui-check-070]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    name: Capture Android launch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Get release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          timeout 380 gh run watch 46926504190 --repo "$GITHUB_REPOSITORY" --interval 10 --exit-status
+          gh run download 46926504190 --repo "$GITHUB_REPOSITORY" -n Bridge-Android
+      - name: Run on Android emulator
+        run: |
+          set -euo pipefail
+          if test -e /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          image='system-images;android-35;google_apis;x86_64'
+          "$manager" --install emulator platform-tools "$image"
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n bridge-ui -k "$image" -d pixel_7
+          "$ANDROID_HOME/emulator/emulator" -avd bridge-ui -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 180 "$adb" wait-for-device
+          for step in $(seq 1 90); do
+            if [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          "$adb" shell input keyevent KEYCODE_WAKEUP
+          "$adb" shell wm dismiss-keyguard
+          "$adb" install Bridge-Android.apk
+          "$adb" shell cmd uimode night no
+          "$adb" shell am start -W -n app.localbridge.relay/.MainActivity
+          sleep 3
+          "$adb" exec-out screencap -p > android-light.png
+          "$adb" shell cmd uimode night yes
+          sleep 3
+          "$adb" exec-out screencap -p > android-dark.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bridge-Android-visual-check
+          path: android-*.png
+          if-no-files-found: error
+  ios:
+    name: Capture iPhone launch
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    steps:
+      - name: Get UI source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
+      - name: Compile Bridge for iPhone Simulator
+        run: |
+          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -arch x86_64 \
+            -derivedDataPath "$RUNNER_TEMP/bridge-sim" CODE_SIGNING_ALLOWED=NO build
+      - name: Start app and capture appearance
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((v["udid"] for k in sorted(d,reverse=True) for v in d[k] if ".iOS-" in k and v["name"].startswith("iPhone")),""))')"
+          test -n "$device"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/bridge-sim/Build/Products/Release-iphonesimulator/Bridge.app"
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcrun simctl ui "$device" appearance light
+          xcrun simctl launch "$device" app.localbridge.companion
+          sleep 3
+          xcrun simctl io "$device" screenshot iphone-setup.png
+          xcrun simctl terminate "$device" app.localbridge.companion
+          container="$(xcrun simctl get_app_container "$device" app.localbridge.companion data)"
+          python3 - "$container" <<'PYTHON'
+          import json, sys, time
+          from pathlib import Path
+          folder = Path(sys.argv[1]) / "Library" / "Application Support"
+          folder.mkdir(parents=True, exist_ok=True)
+          names = ["Jordan Lee", "Sam Rivera", "Taylor Kim", "Morgan Chen", "Casey Park", "Riley Brooks", "Jamie Ortiz"]
+          calls = ("Incoming call", "Missed call", "Outgoing call")
+          reference_time = time.time() - 978307200
+          rows = [
+              dict(id=str(i), type=calls[i % len(calls)], number=f"+120255501{i:02}",
+                   name=name, body="", date=reference_time - 1800 - i * 5800, duration=i * 30)
+              for i, name in enumerate(names)
+          ]
+          (folder / "bridge.json").write_text(json.dumps(dict(events=[], contacts=[], history=rows)))
+          PYTHON
+          xcrun simctl launch "$device" app.localbridge.companion
+          sleep 2
+          xcrun simctl io "$device" screenshot iphone-light.png
+          xcrun simctl ui "$device" appearance dark
+          sleep 2
+          xcrun simctl io "$device" screenshot iphone-dark.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bridge-iPhone-visual-check
+          path: iphone-*.png
+          if-no-files-found: error
