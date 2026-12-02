@@ -1,0 +1,67 @@
+name: Verify native Bridge iPhone UI
+on:
+  push:
+    branches: [bridge-native-ui-check]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    steps:
+      - name: Get exact source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
+      - name: Build and boot iPhone Simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((v["udid"] for k in sorted(d,reverse=True) for v in d[k] if ".iOS-" in k and v["name"].startswith("iPhone")),""))')"
+          test -n "$device"
+          echo "BRIDGE_SIM=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          path = Path("ios/Bridge/BridgeApp.swift")
+          source = path.read_text()
+          needle = "@State private var tab: Tab = .calls"
+          assert source.count(needle) == 1
+          path.write_text(source.replace(needle, '@State private var tab: Tab = Tab(rawValue: ProcessInfo.processInfo.environment["BRIDGE_UI_TAB"] ?? "") ?? .calls'))
+          path = Path("ios/Bridge/PhoneScreens.swift")
+          source = path.read_text()
+          needle = '@State private var number = ""'
+          assert source.count(needle) == 1
+          path.write_text(source.replace(needle, '@State private var number = ProcessInfo.processInfo.environment["BRIDGE_UI_NUMBER"] ?? ""'))
+          path = Path("ios/Bridge/AndroidDevicePreview.swift")
+          source = path.read_text()
+          needle = "@State private var yaw = Double.pi * 0.83"
+          assert source.count(needle) == 1
+          path.write_text(source.replace(needle, '@State private var yaw = ProcessInfo.processInfo.environment["BRIDGE_UI_ROTATED"] == "1" ? 0.48 : Double.pi * 0.83'))
+          PYTHON
+          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=x86_64 \
+            -derivedDataPath "$RUNNER_TEMP/bridge-sim" CODE_SIGNING_ALLOWED=NO build
+      - name: Capture redesigned screens
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$BRIDGE_SIM" -b
+          xcrun simctl install "$BRIDGE_SIM" "$RUNNER_TEMP/bridge-sim/Build/Products/Release-iphonesimulator/Bridge.app"
+          bundle=app.localbridge.companion
+          for tab in settings keypad; do
+            for appearance in light dark; do
+              xcrun simctl ui "$BRIDGE_SIM" appearance "$appearance"
+              SIMCTL_CHILD_BRIDGE_UI_TAB="$tab" SIMCTL_CHILD_BRIDGE_UI_NUMBER="+12025550100" SIMCTL_CHILD_BRIDGE_UI_ROTATED="$([[ "$appearance" == dark ]] && printf 1 || printf 0)" xcrun simctl launch "$BRIDGE_SIM" "$bundle"
+              sleep 3
+              xcrun simctl io "$BRIDGE_SIM" screenshot "$tab-$appearance.png"
+              xcrun simctl terminate "$BRIDGE_SIM" "$bundle"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bridge-iPhone-native-UI
+          path: |
+            *-light.png
+            *-dark.png
+          if-no-files-found: error
