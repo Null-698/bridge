@@ -15,13 +15,9 @@ jobs:
         run: |
           set -o pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
-      - name: Build and boot iPhone Simulator
+      - name: Compile for iPhone Simulator
         run: |
           set -euo pipefail
-          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((v["udid"] for k in sorted(d,reverse=True) for v in d[k] if ".iOS-" in k and v["name"].startswith("iPhone")),""))')"
-          test -n "$device"
-          echo "BRIDGE_SIM=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
           python3 - <<'PYTHON'
           from pathlib import Path
           path = Path("ios/Bridge/BridgeApp.swift")
@@ -46,6 +42,10 @@ jobs:
       - name: Capture redesigned screens
         run: |
           set -euo pipefail
+          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((v["udid"] for k in sorted(d,reverse=True) for v in d[k] if ".iOS-" in k and v["name"].startswith("iPhone")),""))')"
+          test -n "$device"
+          BRIDGE_SIM="$device"
+          xcrun simctl boot "$device"
           xcrun simctl bootstatus "$BRIDGE_SIM" -b
           xcrun simctl install "$BRIDGE_SIM" "$RUNNER_TEMP/bridge-sim/Build/Products/Release-iphonesimulator/Bridge.app"
           bundle=app.localbridge.companion
