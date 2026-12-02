@@ -339,7 +339,8 @@ public final class RelayService extends Service {
         }
         try {
             var telecom = getSystemService(TelecomManager.class);
-            if (telecom == null || !telecom.isRinging()) {
+            if (telecom == null || telephony == null
+                    || telephony.getCallStateForSubscription() != TelephonyManager.CALL_STATE_RINGING) {
                 completeAnswer(request, "The Android phone is no longer ringing.");
                 return;
             }
