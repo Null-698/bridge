@@ -13,6 +13,10 @@ struct Packet: Codable {
     var name: String?
     var number: String?
     var challenge: String?
+    var canAnswer: Bool?
+    var canSendSMS: Bool?
+    var callId: String?
+    var request: String?
 }
 
 enum WireError: Error {

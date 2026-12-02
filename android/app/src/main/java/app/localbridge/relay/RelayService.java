@@ -27,6 +27,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelUuid;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
+import android.telecom.TelecomManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import org.json.JSONArray;
@@ -67,6 +68,8 @@ public final class RelayService extends Service {
     private TelephonyManager telephony;
     private CallWatcher calls;
     private boolean listeningForCalls;
+    private String ringingCall;
+    private String pendingAnswer;
 
     static void flushPending() {
         RelayService service = instance;
@@ -118,7 +121,7 @@ public final class RelayService extends Service {
             instance = this;
             RelayState.preferences(this).edit().remove("error").apply();
             telephony = getSystemService(TelephonyManager.class);
-            if (telephony != null && RelayState.preferences(this).getBoolean("calls", false)
+            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", false) || canAnswer())
                     && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
                 calls = new CallWatcher();
                 telephony.registerTelephonyCallback(getMainExecutor(), calls);
@@ -283,12 +286,76 @@ public final class RelayService extends Service {
             }
             authenticated = true;
             handler.removeCallbacks(authTimeout);
-            send("ready", new JSONObject().put("challenge", challenge));
+            send("ready", new JSONObject().put("challenge", challenge)
+                    .put("canAnswer", canAnswer()).put("canSendSMS", canSendSms()));
+            publishCallState();
             flush();
             return;
         }
         if ("ack".equals(kind)) RelayState.acknowledge(this, message.getString("id"));
         if ("contacts".equals(kind)) sendContacts();
+        if ("answer".equals(kind) || "send_sms".equals(kind)) {
+            String request = message.getString("request");
+            if (!request.matches("[0-9a-fA-F-]{36}")) return;
+            if ("answer".equals(kind)) {
+                answer(request, message.optString("callId"));
+            } else if (canSendSms()) {
+                SmsSentReceiver.send(this, request, message.optString("number"), message.optString("body"));
+            } else {
+                RelayState.result(this, request, "Allow SMS sending in Bridge on Android.");
+            }
+        }
+    }
+
+    private boolean canAnswer() {
+        return RelayState.preferences(this).getBoolean("answer", false)
+                && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean canSendSms() {
+        return RelayState.preferences(this).getBoolean("sendSms", false)
+                && checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void publishCallState() {
+        if (!authenticated) return;
+        try {
+            send("call_state", new JSONObject().put("callId", ringingCall));
+        } catch (JSONException ignored) {
+            // The ringing identifier is created locally.
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void answer(String request, String callId) {
+        if (!canAnswer()) {
+            RelayState.result(this, request, "Allow answering calls in Bridge on Android.");
+            return;
+        }
+        if (ringingCall == null || !ringingCall.equals(callId) || pendingAnswer != null) {
+            RelayState.result(this, request, "That call is no longer available to answer.");
+            return;
+        }
+        try {
+            var telecom = getSystemService(TelecomManager.class);
+            if (telecom == null || !telecom.isRinging()) {
+                completeAnswer(request, "The Android phone is no longer ringing.");
+                return;
+            }
+            pendingAnswer = request;
+            telecom.acceptRingingCall();
+            handler.postDelayed(() -> {
+                if (request.equals(pendingAnswer)) completeAnswer(request, "Android did not confirm the answer.");
+            }, 8000);
+        } catch (RuntimeException error) {
+            completeAnswer(request, "Android could not answer the call.");
+        }
+    }
+
+    private void completeAnswer(String request, String status) {
+        pendingAnswer = null;
+        RelayState.result(this, request, status);
     }
 
     private void sendContacts() throws JSONException {
@@ -397,15 +464,29 @@ public final class RelayService extends Service {
         private int previous = TelephonyManager.CALL_STATE_IDLE;
 
         @Override public void onCallStateChanged(int state) {
-            if (state == TelephonyManager.CALL_STATE_RINGING && previous != state) {
+            if (previous == state) return;
+            previous = state;
+            if (state == TelephonyManager.CALL_STATE_RINGING) {
                 try {
-                    RelayState.record(RelayService.this, RelayState.event("call", "", "Incoming call on Android"));
-                    flush();
+                    var event = RelayState.event("call", "", "Incoming call on Android");
+                    ringingCall = event.getString("id");
+                    publishCallState();
+                    if (RelayState.preferences(RelayService.this).getBoolean("calls", false)) {
+                        RelayState.record(RelayService.this, event);
+                        flush();
+                    }
                 } catch (JSONException ignored) {
                     // The alert is skipped if it cannot be represented.
                 }
+            } else {
+                ringingCall = null;
+                publishCallState();
+                if (pendingAnswer != null) {
+                    completeAnswer(pendingAnswer, state == TelephonyManager.CALL_STATE_OFFHOOK
+                            ? "Call active on Android. Use the Android phone for audio."
+                            : "The call stopped ringing before Android confirmed the answer.");
+                }
             }
-            previous = state;
         }
     }
 }

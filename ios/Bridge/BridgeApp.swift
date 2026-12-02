@@ -25,11 +25,13 @@ struct BridgeView: View {
     let relay: Relay
     @State private var key = ""
     @State private var confirmingForget = false
+    @State private var composing = false
 
     var body: some View {
         NavigationStack {
             List {
                 pairingSection
+                actionsSection
                 Section("Contacts") {
                     Button("Sync Android contacts", systemImage: "arrow.trianglehead.clockwise.rotate.90") { relay.syncContacts() }
                         .disabled(!relay.connected || relay.syncing)
@@ -51,9 +53,32 @@ struct BridgeView: View {
                 }
             }
             .navigationTitle("Bridge")
+            .sheet(isPresented: $composing) {
+                SMSComposer(relay: relay)
+            }
             .confirmationDialog("Forget Android and clear this feed?", isPresented: $confirmingForget, titleVisibility: .visible) {
                 Button("Forget and clear", role: .destructive) { Task { await relay.forget() } }
             }
+        }
+    }
+
+    private var actionsSection: some View {
+        Section("Phone actions") {
+            if relay.ringingCall != nil {
+                Label("Android phone is ringing", systemImage: "phone.arrow.down.left")
+                if relay.canAnswer {
+                    Button("Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
+                        .disabled(relay.pendingAnswer != nil)
+                    Text("Use the Android phone for call audio.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let result = relay.callResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
+            Button("New SMS", systemImage: "square.and.pencil") { composing = true }
+                .disabled(!relay.connected || !relay.canSendSMS || relay.pendingSMS != nil)
+            if relay.connected && !relay.canSendSMS {
+                Text("Allow SMS sending in Bridge on Android.").font(.footnote).foregroundStyle(.secondary)
+            }
+            if let result = relay.smsResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
         }
     }
 
@@ -89,21 +114,70 @@ struct BridgeView: View {
     }
 }
 
+private struct SMSComposer: View {
+    let relay: Relay
+    @Environment(\.dismiss) private var dismiss
+    @State private var recipient = ""
+    @State private var message = ""
+    @State private var showError = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Phone number", text: $recipient)
+                    .keyboardType(.phonePad)
+                    .textContentType(.telephoneNumber)
+                Section("Message") {
+                    TextEditor(text: $message)
+                        .frame(minHeight: 130)
+                        .accessibilityLabel("Message")
+                }
+                Text("Sends through the default SMS SIM on Android. Carrier charges may apply.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .navigationTitle("New SMS")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        if relay.sendSMS(to: recipient, body: message) { dismiss() }
+                        else { showError = true }
+                    }
+                    .disabled(recipient.isEmpty || message.isEmpty || !relay.connected || !relay.canSendSMS)
+                }
+            }
+            .alert("Couldn’t start SMS", isPresented: $showError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Enter a phone number and a message up to 900 characters, and check the Android connection.")
+            }
+        }
+    }
+}
+
 private struct EventRow: View {
     let event: RelayEvent
 
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 4) {
-                Text(event.kind == "call" ? "Incoming Android call" : (event.sender.isEmpty ? "SMS" : event.sender))
-                    .font(.headline)
-                if event.kind == "sms" { Text(event.body) }
+                if event.kind == "command_result" {
+                    Text(event.body)
+                } else {
+                    Text(event.kind == "call" ? "Incoming Android call" : (event.sender.isEmpty ? "SMS" : event.sender))
+                        .font(.headline)
+                    if event.kind == "sms" { Text(event.body) }
+                }
                 Text(event.date, format: .dateTime.month().day().hour().minute())
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         } icon: {
-            Image(systemName: event.kind == "call" ? "phone" : "message")
+            Image(systemName: event.kind == "call" ? "phone" : (event.kind == "command_result" ? "info.circle" : "message"))
                 .foregroundStyle(.tint)
         }
     }

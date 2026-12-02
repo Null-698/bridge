@@ -20,6 +20,13 @@ final class Relay: NSObject {
     private(set) var connected = false
     private(set) var syncing = false
     private(set) var paired = false
+    private(set) var canAnswer = false
+    private(set) var canSendSMS = false
+    private(set) var ringingCall: String?
+    private(set) var pendingAnswer: String?
+    private(set) var pendingSMS: String?
+    private(set) var callResult: String?
+    private(set) var smsResult: String?
 
     @ObservationIgnored private let accessories = ASAccessorySession()
     @ObservationIgnored private var central: CBCentralManager?
@@ -144,6 +151,10 @@ final class Relay: NSObject {
         PairingKey.erase()
         wire = nil
         paired = false
+        pendingAnswer = nil
+        pendingSMS = nil
+        callResult = nil
+        smsResult = nil
         suspendedForError = false
         UserDefaults.standard.removeObject(forKey: Self.peerPreference)
         do {
@@ -163,6 +174,40 @@ final class Relay: NSObject {
         } catch {
             status = "Couldn’t request notification permission."
         }
+    }
+
+    func answerCall() {
+        guard connected, canAnswer, pendingAnswer == nil, let ringingCall else { return }
+        let request = UUID().uuidString
+        guard send("answer", callId: ringingCall, request: request) else { return }
+        pendingAnswer = request
+        callResult = "Asking the Android phone to answer…"
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, self.pendingAnswer == request else { return }
+            self.pendingAnswer = nil
+            self.callResult = "No confirmation yet. Check the Android phone."
+        }
+    }
+
+    func sendSMS(to rawNumber: String, body: String) -> Bool {
+        guard connected, canSendSMS, pendingSMS == nil else { return false }
+        let number = rawNumber.filter { !" ()-".contains($0) }
+        guard number.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) != nil,
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf16.count <= 900 else {
+            return false
+        }
+        let request = UUID().uuidString
+        guard send("send_sms", body: body, number: number, request: request) else { return false }
+        pendingSMS = request
+        smsResult = "Sending from Android…"
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard let self, self.pendingSMS == request else { return }
+            self.pendingSMS = nil
+            self.smsResult = "No send result yet. Check Android before retrying."
+        }
+        return true
     }
 
     func syncContacts() {
@@ -223,6 +268,9 @@ final class Relay: NSObject {
 
     private func resetLink() {
         connected = false
+        canAnswer = false
+        canSendSMS = false
+        ringingCall = nil
         syncing = false
         writeCharacteristic = nil
         frame = InboundFrame()
@@ -249,12 +297,26 @@ final class Relay: NSObject {
         receiveSequence = packet.seq
         if !connected {
             guard packet.kind == "ready", packet.challenge == challenge else { throw WireError.invalidFrame }
+            canAnswer = packet.canAnswer == true
+            canSendSMS = packet.canSendSMS == true
             connected = true
             status = "Connected to Android"
             return
         }
         switch packet.kind {
         case "sms", "call":
+            try storeEvent(packet)
+        case "call_state":
+            ringingCall = packet.callId
+        case "command_result":
+            if packet.request == pendingAnswer, pendingAnswer != nil {
+                pendingAnswer = nil
+                callResult = packet.body
+            }
+            if packet.request == pendingSMS, pendingSMS != nil {
+                pendingSMS = nil
+                smsResult = packet.body
+            }
             try storeEvent(packet)
         case "contacts_start":
             if syncing { pendingContacts = [] }
@@ -291,7 +353,7 @@ final class Relay: NSObject {
             try next.save()
             store = next
             let currentCall = Date().timeIntervalSince(event.date) < 30
-            if event.kind == "sms" || currentCall { notify(event) }
+            if event.kind == "sms" || (event.kind == "call" && currentCall) { notify(event) }
         }
         send("ack", id: id)
     }
@@ -305,10 +367,13 @@ final class Relay: NSObject {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
-    private func send(_ kind: String, id: String? = nil, challenge: String? = nil) {
-        guard let wire, let device, let writeCharacteristic else { return }
+    @discardableResult
+    private func send(_ kind: String, id: String? = nil, body: String? = nil, number: String? = nil,
+                      challenge: String? = nil, callId: String? = nil, request: String? = nil) -> Bool {
+        guard let wire, let device, let writeCharacteristic else { return false }
         do {
-            let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id, challenge: challenge)
+            let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id,
+                                body: body, number: number, challenge: challenge, callId: callId, request: request)
             let data = try wire.seal(packet)
             let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
             writes += stride(from: 0, to: data.count, by: limit).map { offset in
@@ -316,8 +381,10 @@ final class Relay: NSObject {
             }
             sendSequence += 1
             writeNext(device, writeCharacteristic)
+            return true
         } catch {
             stopLink("The relay couldn’t send an update.")
+            return false
         }
     }
 

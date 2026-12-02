@@ -23,6 +23,8 @@ public final class MainActivity extends Activity {
     private Switch calls;
     private Switch sms;
     private Switch contacts;
+    private Switch answer;
+    private Switch sendSms;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -55,13 +57,18 @@ public final class MainActivity extends Activity {
         calls = toggle(page, "Incoming call alerts", "calls", true);
         sms = toggle(page, "Incoming SMS", "sms", false);
         contacts = toggle(page, "Contacts when requested", "contacts", false);
+        page.addView(text("Allow actions from your paired iPhone", 21));
+        answer = toggle(page, "Answer calls on this Android phone", "answer", false);
+        sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
         button(page, "Start or update relay", () -> {
             updateSettings();
             ArrayList<String> permissions = new ArrayList<>();
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked()) require(permissions, Manifest.permission.READ_PHONE_STATE);
+            if (calls.isChecked() || answer.isChecked()) require(permissions, Manifest.permission.READ_PHONE_STATE);
+            if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
+            if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
             if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
             if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
             if (permissions.isEmpty()) startRelay();
@@ -95,7 +102,8 @@ public final class MainActivity extends Activity {
 
     private void updateSettings() {
         RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
-                .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked()).commit();
+                .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
+                .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked()).commit();
     }
 
     private void startRelay() {

@@ -29,6 +29,7 @@ final class RelayState {
 
     static synchronized void forgetPhone(Context context) {
         preferences(context).edit().putString("pairing", newCode()).remove("events").commit();
+        SmsSentReceiver.clear(context);
     }
 
     private static String newCode() {
@@ -45,6 +46,15 @@ final class RelayState {
     static JSONObject event(String kind, String from, String body) throws JSONException {
         return new JSONObject().put("kind", kind).put("id", UUID.randomUUID().toString())
                 .put("from", from).put("body", body).put("time", System.currentTimeMillis());
+    }
+
+    static void result(Context context, String request, String status) {
+        try {
+            record(context, event("command_result", "", status).put("request", request));
+            RelayService.flushPending();
+        } catch (JSONException ignored) {
+            // Status fields are locally generated strings.
+        }
     }
 
     static synchronized JSONArray pending(Context context) {
