@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">إقران iPhone</string>
+  <string name="show_qr">إظهار رمز الإقران</string>
+  <string name="start_relay">بدء خدمة الترحيل أو تحديثها</string>
+  <string name="stop_relay">إيقاف خدمة الترحيل</string>
+  <string name="reset_pairing">إعادة تعيين مفتاح الإقران</string>
+  <string name="cancel">إلغاء</string>
+  <string name="done">تم</string>
+  <string name="ok">موافق</string>
+  <string name="accept">قبول الملف الوارد</string>
+  <string name="files">الملفات</string>
+  <string name="file_iphone">إرسال ملف إلى iPhone</string>
+  <string name="file_cancel">إلغاء نقل الملف</string>
+  <string name="hotspot">نقطة اتصال واي فاي محلية</string>
+  <string name="hotspot_start">تشغيل نقطة الاتصال</string>
+  <string name="hotspot_stop">إيقاف نقطة الاتصال</string>
+  <string name="call_alerts">تنبيهات المكالمات الواردة</string>
+  <string name="incoming_sms">الرسائل النصية الواردة</string>
+</resources>

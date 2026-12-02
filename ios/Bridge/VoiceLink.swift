@@ -115,6 +115,10 @@ final class VoiceLink {
     private var tapInstalled = false
     var microphoneMuted = false
     private var queuedPlayback = 0
+    private var prebuffer: [Data] = []
+    private var playoutDeadline: Task<Void, Never>?
+    private var lastPCM = 0.0
+    private var jitter = 0.0
     private var keypadFrames: [Data] = []
     private var created = Date()
     private var lastReceived = Date()
@@ -224,7 +228,7 @@ final class VoiceLink {
         lastReceived = Date()
         if packet.kind == VoiceDatagrams.pcm {
             let pcm = transport == .bluetooth ? BluetoothVoiceCodec.decode(packet.payload) : packet.payload
-            if let pcm { play(pcm) }
+            if let pcm { queuePlayback(pcm) }
         }
         if packet.kind == VoiceDatagrams.bye { fail("Android ended the audio link.") }
     }
@@ -261,6 +265,37 @@ final class VoiceLink {
         try engine.start()
         player.play()
         playing = true
+    }
+
+    private func queuePlayback(_ data: Data) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let interval = now - lastPCM
+        if lastPCM > 0 && interval < 0.25 {
+            jitter += (min(abs(interval - 0.02), 0.04) - jitter) / 16
+        }
+        lastPCM = now
+        if queuedPlayback > 0 {
+            play(data)
+            return
+        }
+        prebuffer.append(data)
+        let target = min(3, 1 + Int((jitter + 0.003) / 0.008))
+        if prebuffer.count >= target {
+            flushPrebuffer()
+        } else if playoutDeadline == nil {
+            playoutDeadline = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(45))
+                if !Task.isCancelled { self?.flushPrebuffer() }
+            }
+        }
+    }
+
+    private func flushPrebuffer() {
+        playoutDeadline?.cancel()
+        playoutDeadline = nil
+        let pending = prebuffer
+        prebuffer.removeAll(keepingCapacity: true)
+        for frame in pending { play(frame) }
     }
 
     private func play(_ data: Data) {
@@ -324,6 +359,7 @@ final class VoiceLink {
         guard !closed else { return }
         closed = true
         heartbeat?.cancel()
+        playoutDeadline?.cancel()
         send(VoiceDatagrams.bye)
         bluetoothSender = nil
         for connection in candidates { connection.cancel() }

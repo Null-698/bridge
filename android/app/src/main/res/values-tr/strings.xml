@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">iPhone’u eşleştir</string>
+  <string name="show_qr">Eşleştirme QR kodunu göster</string>
+  <string name="start_relay">Aktarımı başlat veya güncelle</string>
+  <string name="stop_relay">Aktarımı durdur</string>
+  <string name="reset_pairing">Eşleştirme anahtarını sıfırla</string>
+  <string name="cancel">İptal</string>
+  <string name="done">Bitti</string>
+  <string name="ok">Tamam</string>
+  <string name="accept">Gelen dosyayı kabul et</string>
+  <string name="files">Dosyalar</string>
+  <string name="file_iphone">iPhone’a dosya gönder</string>
+  <string name="file_cancel">Dosya aktarımını iptal et</string>
+  <string name="hotspot">Yerel Wi-Fi erişim noktası</string>
+  <string name="hotspot_start">Erişim noktasını başlat</string>
+  <string name="hotspot_stop">Erişim noktasını durdur</string>
+  <string name="call_alerts">Gelen arama bildirimleri</string>
+  <string name="incoming_sms">Gelen SMS</string>
+</resources>

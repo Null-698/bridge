@@ -150,6 +150,10 @@ final class FileRelay {
         if (current != null && current.source != null && current.id.equalsIgnoreCase(id)) open(current);
     }
 
+    void stopForCall(String status, boolean notify) {
+        if (current != null) cancel(status, notify);
+    }
+
     void cancelFromIPhone(String id) {
         if (current != null && current.id.equalsIgnoreCase(id)) cancel("iPhone cancelled the transfer.", false);
     }

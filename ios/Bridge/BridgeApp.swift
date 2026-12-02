@@ -245,7 +245,7 @@ struct BridgeView: View {
                         }
                     }
                 }
-                Button(relay.usesSystemPicker ? "Choose Android accessory" : "Pair Android", systemImage: "iphone.radiowaves.left.and.right") {
+                Button(relay.usesSystemPicker ? LocalizedStringKey("Choose Android accessory") : LocalizedStringKey("Pair Android"), systemImage: "iphone.radiowaves.left.and.right") {
                     Task {
                         await relay.pair(code: key)
                         key = ""

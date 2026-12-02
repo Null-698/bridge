@@ -187,7 +187,7 @@ public final class RelayService extends Service {
             instance = this;
             RelayState.preferences(this).edit().remove("error").apply();
             telephony = getSystemService(TelephonyManager.class);
-            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", true) || canAnswer() || wantsAudio() || canDial())
+            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", true) || canAnswer() || wantsAudio() || canDial() || FileRelay.enabled(this))
                     && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
                 calls = new CallWatcher();
                 if (History.canRead(this, "callerID", Manifest.permission.READ_CALL_LOG)) {
@@ -553,6 +553,10 @@ public final class RelayService extends Service {
         try {
             var telecom = getSystemService(TelecomManager.class);
             String number = incomingNumber;
+            if (subscription >= 0 && !DeviceTools.activeSIM(this, subscription)) {
+                RelayState.result(this, request, "The selected SMS SIM is no longer available.");
+                return;
+            }
             if (telecom == null || !telecom.endCall()) {
                 RelayState.result(this, request, "Android couldn’t decline the call.");
                 return;
@@ -895,7 +899,7 @@ public final class RelayService extends Service {
     private void handleCallState(int state, String number) {
         if (previousCallState == state) return;
         previousCallState = state;
-        if (state != TelephonyManager.CALL_STATE_IDLE) files.cancel("File transfer stopped for an Android call.", true);
+        if (state != TelephonyManager.CALL_STATE_IDLE) files.stopForCall("File transfer stopped for an Android call.", true);
         if (state == TelephonyManager.CALL_STATE_RINGING) {
             callWaiting = activeCall != null;
             incomingNumber = limit(number == null ? "" : number, 80);

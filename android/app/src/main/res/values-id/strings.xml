@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">Pasangkan iPhone</string>
+  <string name="show_qr">Tampilkan kode QR penyandingan</string>
+  <string name="start_relay">Mulai atau perbarui relai</string>
+  <string name="stop_relay">Hentikan relai</string>
+  <string name="reset_pairing">Setel ulang kunci penyandingan</string>
+  <string name="cancel">Batal</string>
+  <string name="done">Selesai</string>
+  <string name="ok">Oke</string>
+  <string name="accept">Terima file masuk</string>
+  <string name="files">File</string>
+  <string name="file_iphone">Kirim file ke iPhone</string>
+  <string name="file_cancel">Batalkan transfer file</string>
+  <string name="hotspot">Hotspot Wi-Fi lokal</string>
+  <string name="hotspot_start">Mulai hotspot</string>
+  <string name="hotspot_stop">Hentikan hotspot</string>
+  <string name="call_alerts">Pemberitahuan panggilan masuk</string>
+  <string name="incoming_sms">SMS masuk</string>
+</resources>

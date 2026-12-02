@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">جفت‌کردن آیفون</string>
+  <string name="show_qr">نمایش کد QR جفت‌سازی</string>
+  <string name="start_relay">راه‌اندازی یا به‌روزرسانی انتقال</string>
+  <string name="stop_relay">توقف انتقال</string>
+  <string name="reset_pairing">بازنشانی کلید جفت‌سازی</string>
+  <string name="cancel">لغو</string>
+  <string name="done">انجام شد</string>
+  <string name="ok">تأیید</string>
+  <string name="accept">پذیرفتن فایل دریافتی</string>
+  <string name="files">فایل‌ها</string>
+  <string name="file_iphone">ارسال فایل به آیفون</string>
+  <string name="file_cancel">لغو انتقال فایل</string>
+  <string name="hotspot">نقطهٔ اتصال وای‌فای محلی</string>
+  <string name="hotspot_start">راه‌اندازی نقطهٔ اتصال</string>
+  <string name="hotspot_stop">توقف نقطهٔ اتصال</string>
+  <string name="call_alerts">اعلان تماس‌های ورودی</string>
+  <string name="incoming_sms">پیامک‌های ورودی</string>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">配对 iPhone</string>
+  <string name="show_qr">显示配对二维码</string>
+  <string name="start_relay">启动或更新中继</string>
+  <string name="stop_relay">停止中继</string>
+  <string name="reset_pairing">重置配对密钥</string>
+  <string name="cancel">取消</string>
+  <string name="done">完成</string>
+  <string name="ok">好</string>
+  <string name="accept">接收传入文件</string>
+  <string name="files">文件</string>
+  <string name="file_iphone">向 iPhone 发送文件</string>
+  <string name="file_cancel">取消文件传输</string>
+  <string name="hotspot">本地无线热点</string>
+  <string name="hotspot_start">启动热点</string>
+  <string name="hotspot_stop">关闭热点</string>
+  <string name="call_alerts">来电提醒</string>
+  <string name="incoming_sms">传入短信</string>
+</resources>

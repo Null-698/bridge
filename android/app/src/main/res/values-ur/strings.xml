@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="pair_title">آئی فون جوڑیں</string>
+  <string name="show_qr">جوڑنے کا QR کوڈ دکھائیں</string>
+  <string name="start_relay">ریلے شروع یا اپ ڈیٹ کریں</string>
+  <string name="stop_relay">ریلے بند کریں</string>
+  <string name="reset_pairing">جوڑنے کی کلید ری سیٹ کریں</string>
+  <string name="cancel">منسوخ کریں</string>
+  <string name="done">ہو گیا</string>
+  <string name="ok">ٹھیک ہے</string>
+  <string name="accept">آنے والی فائل قبول کریں</string>
+  <string name="files">فائلیں</string>
+  <string name="file_iphone">آئی فون کو فائل بھیجیں</string>
+  <string name="file_cancel">فائل کی منتقلی منسوخ کریں</string>
+  <string name="hotspot">مقامی وائی فائی ہاٹ اسپاٹ</string>
+  <string name="hotspot_start">ہاٹ اسپاٹ شروع کریں</string>
+  <string name="hotspot_stop">ہاٹ اسپاٹ بند کریں</string>
+  <string name="call_alerts">آنے والی کال کے الرٹس</string>
+  <string name="incoming_sms">آنے والے ایس ایم ایس</string>
+</resources>

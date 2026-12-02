@@ -68,18 +68,18 @@ public final class MainActivity extends Activity {
         page.addView(title);
         status = text("", 17);
         page.addView(status);
-        page.addView(text("Pair your iPhone", 22));
+        page.addView(text(getString(R.string.pair_title), 22));
         page.addView(text("Enter this key in Bridge on your iPhone, then choose Bridge in Apple’s accessory picker. Keep this key private.", 16));
         code = text(RelayState.pairingCode(this), 16);
         code.setTypeface(Typeface.MONOSPACE);
         code.setTextIsSelectable(true);
         if (android.os.Build.VERSION.SDK_INT >= 33) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         page.addView(code);
-        button(page, "Show pairing QR code", this::showPairingQR);
+        button(page, getString(R.string.show_qr), this::showPairingQR);
 
         page.addView(text("Allow your paired iPhone to receive", 21));
-        calls = toggle(page, "Incoming call alerts", "calls", true);
-        sms = toggle(page, "Incoming SMS", "sms", false);
+        calls = toggle(page, getString(R.string.call_alerts), "calls", true);
+        sms = toggle(page, getString(R.string.incoming_sms), "sms", false);
         contacts = toggle(page, "Contacts when requested", "contacts", false);
         callerID = toggle(page, "Caller ID for Android calls", "callerID", false);
         callHistory = toggle(page, "Call history when requested", "callHistory", false);
@@ -96,21 +96,21 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this)
                     .setTitle("Enable root call audio?")
                     .setMessage("When you choose iPhone audio during a call, Bridge uses your existing Android root manager to access both sides of the call. Audio is sent to the paired iPhone over Bluetooth, or Wi-Fi when you select it.")
-                    .setNegativeButton("Cancel", (dialog, which) -> rootAudio.setChecked(false))
+                    .setNegativeButton(getString(R.string.cancel), (dialog, which) -> rootAudio.setChecked(false))
                     .setOnCancelListener(dialog -> rootAudio.setChecked(false))
                     .setPositiveButton("Enable", null)
                     .show();
         });
         files = toggle(page, "Transfer files over Wi-Fi", "files", false);
         sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
-        button(page, "Start or update relay", () -> {
+        button(page, getString(R.string.start_relay), () -> {
             updateSettings();
             ArrayList<String> permissions = new ArrayList<>();
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
             if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked() || callerID.isChecked()
-                    || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
+                    || files.isChecked() || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
                 require(permissions, Manifest.permission.READ_PHONE_STATE);
             }
             if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
@@ -123,37 +123,37 @@ public final class MainActivity extends Activity {
             if (permissions.isEmpty()) startRelay();
             else requestPermissions(permissions.toArray(new String[0]), ACCESS);
         });
-        button(page, "Stop relay", () -> {
+        button(page, getString(R.string.stop_relay), () -> {
             stopRelay();
             status.setText("Relay stopped");
         });
-        page.addView(text("Files", 22));
+        page.addView(text(getString(R.string.files), 22));
         fileStatus = text("", 16);
         page.addView(fileStatus);
-        button(page, "Send file to iPhone", () -> {
+        button(page, getString(R.string.file_iphone), () -> {
             if (!RelayService.isRunning() || !FileRelay.enabled(this)) {
-                new AlertDialog.Builder(this).setMessage("Enable file transfers and start the relay first.").setPositiveButton("OK", null).show();
+                new AlertDialog.Builder(this).setMessage("Enable file transfers and start the relay first.").setPositiveButton(getString(R.string.ok), null).show();
                 return;
             }
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                     .addCategory(Intent.CATEGORY_OPENABLE), FILE);
         });
-        acceptFile = button(page, "Accept incoming file", () -> RelayService.acceptFile(true));
-        button(page, "Cancel file transfer", () -> RelayService.acceptFile(false));
-        page.addView(text("Local Wi-Fi hotspot", 22));
+        acceptFile = button(page, getString(R.string.accept), () -> RelayService.acceptFile(true));
+        button(page, getString(R.string.file_cancel), () -> RelayService.acceptFile(false));
+        page.addView(text(getString(R.string.hotspot), 22));
         hotspotStatus = text("", 16);
         page.addView(hotspotStatus);
-        button(page, "Start hotspot", () -> {
+        button(page, getString(R.string.hotspot_start), () -> {
             if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
                 RelayService.setHotspot(true);
             } else {
                 requestPermissions(new String[] {Manifest.permission.NEARBY_WIFI_DEVICES}, HOTSPOT);
             }
         });
-        button(page, "Stop hotspot", () -> RelayService.setHotspot(false));
-        button(page, "Reset pairing key", () -> new AlertDialog.Builder(this)
+        button(page, getString(R.string.hotspot_stop), () -> RelayService.setHotspot(false));
+        button(page, getString(R.string.reset_pairing), () -> new AlertDialog.Builder(this)
                 .setMessage("This disconnects the paired iPhone and clears pending alerts and messages.")
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(getString(R.string.cancel), null)
                 .setPositiveButton("Reset", (dialog, which) -> {
                     stopRelay();
                     RelayState.forgetPhone(this);
@@ -179,7 +179,7 @@ public final class MainActivity extends Activity {
             image.setImageBitmap(android.graphics.Bitmap.createBitmap(pixels, side, side, android.graphics.Bitmap.Config.ARGB_8888));
             image.setAdjustViewBounds(true);
             var dialog = new AlertDialog.Builder(this).setTitle("Scan from Bridge on iPhone")
-                    .setView(image).setPositiveButton("Done", null).create();
+                    .setView(image).setPositiveButton(getString(R.string.done), null).create();
             if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
             dialog.show();
         } catch (com.google.zxing.WriterException error) {

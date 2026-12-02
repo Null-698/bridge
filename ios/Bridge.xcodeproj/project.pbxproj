@@ -4,6 +4,8 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        B1000000000000000000000E = {isa = PBXBuildFile; fileRef = B2000000000000000000000E; };
+        B2000000000000000000000E = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
         B1000000000000000000000D = {isa = PBXBuildFile; fileRef = B2000000000000000000000D; };
         B2000000000000000000000D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDesk.swift; sourceTree = "<group>"; };
         B1000000000000000000000C = {isa = PBXBuildFile; fileRef = B2000000000000000000000C; };
@@ -35,7 +37,7 @@
             isa = PBXGroup;
             path = Bridge;
             sourceTree = "<group>";
-            children = (B20000000000000000000001, B20000000000000000000002, B20000000000000000000003, B20000000000000000000004, B20000000000000000000005, B20000000000000000000008, B20000000000000000000009, B2000000000000000000000A, B2000000000000000000000B, B2000000000000000000000C, B2000000000000000000000D);
+            children = (B20000000000000000000001, B20000000000000000000002, B20000000000000000000003, B20000000000000000000004, B20000000000000000000005, B20000000000000000000008, B20000000000000000000009, B2000000000000000000000A, B2000000000000000000000B, B2000000000000000000000C, B2000000000000000000000D, B2000000000000000000000E);
         };
         B30000000000000000000003 = {
             isa = PBXGroup;
@@ -50,7 +52,7 @@
             runOnlyForDeploymentPostprocessing = 0;
         };
         B40000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-        B40000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        B40000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B1000000000000000000000E); runOnlyForDeploymentPostprocessing = 0; };
         B50000000000000000000001 = {
             isa = PBXNativeTarget;
             buildConfigurationList = B70000000000000000000002;
@@ -69,7 +71,7 @@
             compatibilityVersion = "Xcode 14.0";
             developmentRegion = en;
             hasScannedForEncodings = 0;
-            knownRegions = (en, Base);
+            knownRegions = (en, ar, fa, id, tr, ur, "zh-Hans", Base);
             mainGroup = B30000000000000000000001;
             productRefGroup = B30000000000000000000003;
             projectDirPath = "";

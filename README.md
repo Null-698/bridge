@@ -12,6 +12,7 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 - Contact favorites, on-demand photos, and shortcuts from recent call and SMS history. The contact snapshot includes up to 300 phone-number entries.
 - Battery, carrier and signal status, low-battery and disconnect alerts, remote ring, and USSD requests. Enable each feature on Android or iPhone as applicable.
 - QR pairing, device authentication on iPhone, and two-way local Wi-Fi file transfers.
+- Core interface labels in English, Arabic, Persian, Indonesian, Turkish, Urdu, and Simplified Chinese.
 
 ## Pair the phones
 
@@ -28,7 +29,7 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone access on iPhone and grant the root request on Android. iPhone asks for Local Network access only when you choose Wi-Fi.
 4. Verify both directions of audio with the other caller. Use **Use Android audio** or disconnect Bridge to end the local audio session without ending the call.
 
-To answer from the lock screen, enable **Native incoming call screen** in iPhone settings inside Bridge. Also enable answering on Android. Grant iPhone microphone access in advance if you want iPhone audio when answering from CallKit. The keypad sends tones through the active audio link and depends on the carrier accepting in-band tones. The bundled root helper handles PCM through private process pipes, and the normal app sends authenticated audio over dedicated Bluetooth GATT characteristics or encrypted UDP when Wi-Fi is selected. Bluetooth uses 20 ms IMA ADPCM voice frames and requires a negotiated GATT payload of at least 108 bytes. If that link is unavailable, Wi-Fi remains selectable. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. Live calls, CallKit audio, and keypad tones need on-device testing. Use Android to manage a waiting call.
+To answer from the lock screen, enable **Native incoming call screen** in iPhone settings inside Bridge. Also enable answering on Android. Grant iPhone microphone access in advance if you want iPhone audio when answering from CallKit. The keypad sends tones through the active audio link and depends on the carrier accepting in-band tones. The bundled root helper handles PCM through private process pipes, and the normal app sends authenticated audio over dedicated Bluetooth GATT characteristics or encrypted UDP when Wi-Fi is selected. Bluetooth uses 20 ms IMA ADPCM voice frames with adaptive iPhone startup buffering and requires a negotiated GATT payload of at least 108 bytes. If that link is unavailable, Wi-Fi remains selectable. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. Live calls, CallKit audio, and keypad tones need on-device testing. Use Android to manage a waiting call.
 
 ## Android history
 
@@ -40,7 +41,7 @@ Android keeps up to 80 undelivered events. It removes an event from that queue a
 
 ## Files
 
-Enable **Transfer files over Wi-Fi** on Android and start or update the relay. Connect both phones to the same Wi-Fi network or start a local hotspot in Bridge on Android and join it on iPhone. Open Bridge on both devices. Choose a file on either phone and accept it on the other. Bridge authenticates the file transfer using the Bluetooth session and encrypts file data over Wi-Fi. Transfers support one file up to 50 MiB at a time and stop if a call starts. Android saves received files to Downloads. On iPhone, use the share button to save the received file to Files.
+Enable **Transfer files over Wi-Fi** on Android and start or update the relay. Connect both phones to the same Wi-Fi network or start a local hotspot in Bridge on Android and join it on iPhone. Open Bridge on both devices. Choose a file on either phone and accept it on the other. Bridge authenticates the file transfer using the Bluetooth session and encrypts file data over Wi-Fi. Transfers support one file up to 50 MiB at a time and stop if a call starts when Android grants phone-state access. Android saves received files to Downloads. On iPhone, use the share button to save the received file to Files.
 
 ## iPhone background delivery
 
