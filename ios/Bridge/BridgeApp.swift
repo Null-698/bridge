@@ -43,7 +43,7 @@ struct BridgeApp: App {
 
 struct BridgeView: View {
     private enum Tab: String, CaseIterable, Identifiable {
-        case calls, contacts, messages, settings, keypad
+        case calls, contacts, messages, keypad, settings
 
         var id: Self { self }
 
@@ -69,7 +69,6 @@ struct BridgeView: View {
     }
 
     let relay: Relay
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @Environment(SystemCommunication.self) private var systemCommunication
     @AppStorage("nativeCalls") private var nativeCalls = false
@@ -88,22 +87,16 @@ struct BridgeView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                BridgeCanvas()
-                VStack(spacing: 0) {
-                    if focusedCall != nil && !callScreen { resumeCallBar }
-                    tabContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TabView(selection: $tab) {
+            ForEach(Tab.allCases) { item in
+                NavigationStack {
+                    tabRoot(item)
                 }
-                .safeAreaPadding(.bottom, 71)
-                tabBar
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 2)
+                .tabItem { Label(item.title, systemImage: item.icon) }
+                .tag(item)
             }
-            .toolbar(.hidden, for: .navigationBar)
         }
-        .tint(BridgePalette.accent(scheme))
+        .tint(BridgePalette.accent)
         .sheet(item: $communicationSheet, onDismiss: showSystemRequest) { request in
             switch request.action {
             case .call:
@@ -148,9 +141,21 @@ struct BridgeView: View {
         }
     }
 
+    private func tabRoot(_ item: Tab) -> some View {
+        tabContent(for: item)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if focusedCall != nil && !callScreen { resumeCallBar }
+            }
+            .background { BridgeCanvas() }
+            .navigationTitle(item == .settings ? item.title : "")
+            .navigationBarTitleDisplayMode(item == .settings ? .large : .inline)
+            .toolbar(item == .settings ? .visible : .hidden, for: .navigationBar)
+    }
+
     @ViewBuilder
-    private var tabContent: some View {
-        switch tab {
+    private func tabContent(for item: Tab) -> some View {
+        switch item {
         case .calls:
             CallsTab(relay: relay, onPair: { pairing = true }, onDial: dial, onMessage: compose)
         case .contacts:
@@ -161,52 +166,6 @@ struct BridgeView: View {
             BridgeSettingsView(relay: relay) { pairing = true }
         case .keypad:
             BridgeDialPad(relay: relay)
-        }
-    }
-
-    private var tabBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 1) {
-                ForEach(Tab.allCases.filter { $0 != .keypad }) { item in
-                    Button {
-                        tab = item
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 23, weight: .semibold))
-                                .accessibilityHidden(true)
-                            Text(item.title)
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.65)
-                        }
-                        .foregroundStyle(tab == item ? BridgePalette.accent(scheme) : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background {
-                            if tab == item {
-                                Capsule().fill(BridgePalette.selection(scheme))
-                            }
-                        }
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab == item ? .isSelected : [])
-                }
-            }
-            .padding(4)
-            .background { BridgeGlass() }
-            Button {
-                tab = .keypad
-            } label: {
-                Image(systemName: "circle.grid.3x3.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(tab == .keypad ? BridgePalette.accent(scheme) : Color.primary)
-                    .frame(width: 60, height: 60)
-                    .background { BridgeGlass() }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Keypad")
-            .accessibilityAddTraits(tab == .keypad ? .isSelected : [])
         }
     }
 
@@ -263,72 +222,30 @@ struct BridgeView: View {
 }
 
 enum BridgePalette {
-    static let blue = Color(red: 0.32, green: 0.36, blue: 0.92)
-    static let violet = Color(red: 0.47, green: 0.29, blue: 0.85)
-
-    static func accent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.71, green: 0.74, blue: 1) : Color(red: 0.23, green: 0.25, blue: 0.72)
-    }
-
-    static func panel(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(white: 0.72).opacity(0.15) : Color(white: 0.92).opacity(0.76)
-    }
-
-    static func line(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.13) : .black.opacity(0.105)
-    }
-
-    static func selection(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.12, green: 0.10, blue: 0.25).opacity(0.85)
-                        : Color(red: 0.55, green: 0.55, blue: 0.68).opacity(0.20)
-    }
+    static let accent = Color(uiColor: .systemBlue)
+    static let panel = Color(uiColor: .secondarySystemBackground)
+    static let line = Color(uiColor: .separator)
+    static let selection = Color(uiColor: .secondarySystemFill)
 }
 
 struct BridgeCanvas: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
-        ZStack {
-            if scheme == .dark {
-                Color(red: 0.082, green: 0.086, blue: 0.138)
-                RadialGradient(colors: [Color(red: 0.17, green: 0.19, blue: 0.35), .clear],
-                               center: .topTrailing, startRadius: 8, endRadius: 550)
-                RadialGradient(colors: [Color(red: 0.14, green: 0.12, blue: 0.29).opacity(0.8), .clear],
-                               center: .bottomLeading, startRadius: 0, endRadius: 380)
-            } else {
-                Color(red: 0.949, green: 0.945, blue: 0.982)
-                RadialGradient(colors: [Color(red: 0.87, green: 0.89, blue: 0.985), .clear],
-                               center: .topTrailing, startRadius: 12, endRadius: 610)
-                RadialGradient(colors: [Color(red: 0.91, green: 0.89, blue: 0.98).opacity(0.60), .clear],
-                               center: .bottomLeading, startRadius: 0, endRadius: 380)
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        Color(uiColor: .systemBackground)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
 struct BridgeGlass: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay {
-                Capsule().fill(
-                    scheme == .dark
-                    ? Color(red: 0.55, green: 0.57, blue: 0.83).opacity(0.16)
-                    : .white.opacity(0.28)
-                )
-            }
-            .overlay { Capsule().strokeBorder(BridgePalette.line(scheme), lineWidth: 0.65) }
+            .fill(Color(uiColor: .secondarySystemFill))
             .allowsHitTesting(false)
     }
 }
 
 struct BridgeSearchField: View {
-    @Environment(\.colorScheme) private var scheme
     @Binding var text: String
 
     var body: some View {
@@ -347,7 +264,7 @@ struct BridgeSearchField: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
-        .background { Capsule().fill(scheme == .dark ? .white.opacity(0.105) : .black.opacity(0.065)) }
+        .background { Capsule().fill(Color(uiColor: .secondarySystemFill)) }
     }
 }
 
@@ -364,19 +281,19 @@ struct BridgeAvatar: View {
         return String(name.filter(\.isLetter).prefix(2)).uppercased()
     }
 
-    private var colors: [Color] {
-        if initials.isEmpty { return [Color(white: 0.60), Color(white: 0.35)] }
+    private var color: Color {
+        if initials.isEmpty { return Color(uiColor: .systemGray) }
         switch initials.unicodeScalars.reduce(0, { $0 + Int($1.value) }) % 4 {
-        case 0: return [.init(red: 1, green: 0.67, blue: 0.68), .init(red: 1, green: 0.38, blue: 0.52)]
-        case 1: return [.init(red: 0.61, green: 0.58, blue: 1), .init(red: 0.53, green: 0.39, blue: 0.97)]
-        case 2: return [.init(red: 0.32, green: 0.84, blue: 0.75), .init(red: 0.18, green: 0.62, blue: 0.91)]
-        default: return [.init(red: 1, green: 0.73, blue: 0.37), .init(red: 1, green: 0.52, blue: 0.34)]
+        case 0: return Color(uiColor: .systemPink)
+        case 1: return Color(uiColor: .systemIndigo)
+        case 2: return Color(uiColor: .systemTeal)
+        default: return Color(uiColor: .systemOrange)
         }
     }
 
     var body: some View {
         ZStack {
-            Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            Circle().fill(color)
             if let data, let photo = UIImage(data: data) {
                 Image(uiImage: photo).resizable().scaledToFill()
             } else if initials.isEmpty {
@@ -434,7 +351,6 @@ private struct CallsTab: View {
     let onPair: () -> Void
     let onDial: (String) -> Void
     let onMessage: (String) -> Void
-    @Environment(\.colorScheme) private var scheme
     @State private var missedOnly = false
     @State private var detail: BridgeCallEntry?
     @State private var followUp: SystemCommunication.Request?
@@ -512,7 +428,7 @@ private struct CallsTab: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Rectangle().fill(BridgePalette.line(scheme))
+                Rectangle().fill(BridgePalette.line)
                     .frame(height: 0.65)
                     .padding(.leading, 70)
                     .padding(.trailing, 16)
@@ -613,7 +529,7 @@ private struct CallsTab: View {
                 .buttonStyle(.borderless)
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(BridgePalette.line(scheme)).frame(height: 0.65).padding(.leading, 54)
+            Rectangle().fill(BridgePalette.line).frame(height: 0.65).padding(.leading, 54)
                 .accessibilityHidden(true)
         }
     }
@@ -654,7 +570,6 @@ private struct ContactsTab: View {
     @Binding var query: String
     let onDial: (String) -> Void
     let onMessage: (String) -> Void
-    @Environment(\.colorScheme) private var scheme
     @State private var favoritesOnly = false
     @State private var addingContact = false
 
@@ -749,7 +664,7 @@ private struct ContactsTab: View {
                                     .font(.caption2.weight(.semibold))
                                     .buttonStyle(.plain)
                                     .frame(minWidth: 15, minHeight: 12)
-                                    .foregroundStyle(BridgePalette.accent(scheme))
+                                    .foregroundStyle(BridgePalette.accent)
                                 }
                             }
                             .accessibilityLabel("Alphabetical index")
@@ -792,7 +707,7 @@ private struct ContactsTab: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(BridgePalette.line(scheme)).frame(height: 0.65).padding(.leading, 57)
+            Rectangle().fill(BridgePalette.line).frame(height: 0.65).padding(.leading, 57)
                 .accessibilityHidden(true)
         }
     }
@@ -806,7 +721,6 @@ struct BridgeContactDetail: View {
     var date: Date?
     let onDial: (String) -> Void
     let onMessage: (String) -> Void
-    @Environment(\.colorScheme) private var scheme
 
     private var key: String { MessageThread.key(number) }
 
@@ -849,7 +763,7 @@ struct BridgeContactDetail: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(17)
-                        .background { RoundedRectangle(cornerRadius: 22).fill(BridgePalette.panel(scheme)) }
+                        .background { RoundedRectangle(cornerRadius: 22).fill(BridgePalette.panel) }
                     }
                 }
             }
@@ -868,10 +782,10 @@ struct BridgeContactDetail: View {
                 Text(title).font(.subheadline)
             }
             .frame(maxWidth: .infinity, minHeight: 60)
-            .background { RoundedRectangle(cornerRadius: 21).fill(BridgePalette.panel(scheme)) }
+            .background { RoundedRectangle(cornerRadius: 21).fill(BridgePalette.panel) }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(BridgePalette.accent(scheme))
+        .foregroundStyle(BridgePalette.accent)
     }
 }
 

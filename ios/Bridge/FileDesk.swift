@@ -295,7 +295,6 @@ private struct FilePipe {
 struct FileDeskView: View {
     let desk: FileDesk
     let enabled: Bool
-    @Environment(\.colorScheme) private var scheme
     @State private var selecting = false
 
     var body: some View {
@@ -307,7 +306,7 @@ struct FileDeskView: View {
                         .foregroundStyle(.white)
                         .frame(width: 58, height: 58)
                         .background(
-                            LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            Color(uiColor: .systemBlue),
                             in: RoundedRectangle(cornerRadius: 20)
                         )
                         .accessibilityHidden(true)
@@ -317,14 +316,14 @@ struct FileDeskView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     Label("Over Wi-Fi · Encrypted", systemImage: "lock.shield.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(BridgePalette.accent(scheme))
+                        .foregroundStyle(BridgePalette.accent)
                         .padding(.vertical, 6).padding(.horizontal, 11)
-                        .background(BridgePalette.accent(scheme).opacity(0.14), in: Capsule())
+                        .background(BridgePalette.accent.opacity(0.14), in: Capsule())
                 }
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(22)
-                .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 26))
+                .background(BridgePalette.panel, in: RoundedRectangle(cornerRadius: 26))
 
                 transferCard
                 if let received = desk.received { receivedCard(received) }
@@ -349,7 +348,7 @@ struct FileDeskView: View {
                 .foregroundStyle(.primary)
             if let progress = desk.progress {
                 ProgressView(value: progress)
-                    .tint(BridgePalette.accent(scheme))
+                    .tint(BridgePalette.accent)
             }
             if desk.awaitingConsent, let offer = desk.current {
                 LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))
@@ -372,8 +371,8 @@ struct FileDeskView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
-        .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 24))
-        .tint(BridgePalette.accent(scheme))
+        .background(BridgePalette.panel, in: RoundedRectangle(cornerRadius: 24))
+        .tint(BridgePalette.accent)
     }
 
     private func receivedCard(_ file: URL) -> some View {
@@ -389,6 +388,6 @@ struct FileDeskView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
-        .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 24))
+        .background(BridgePalette.panel, in: RoundedRectangle(cornerRadius: 24))
     }
 }

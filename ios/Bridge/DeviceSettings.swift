@@ -1,6 +1,7 @@
 import AVFAudio
 import LocalAuthentication
 import SwiftUI
+import UIKit
 
 struct DeviceSettings: View {
     let relay: Relay
@@ -78,8 +79,6 @@ struct DeviceSettings: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background { BridgeCanvas() }
         .navigationTitle("Device and Alerts")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -142,231 +141,129 @@ struct BridgePrivacyGate: View {
 struct BridgeSettingsView: View {
     let relay: Relay
     let onPair: () -> Void
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("callAudioTransport") private var transport: VoiceTransport = .bluetooth
 
-    private static let positive = Color(red: 0.18, green: 0.72, blue: 0.37)
-    private static let signal = Color(red: 0.14, green: 0.62, blue: 0.92)
-    private static let mint = Color(red: 0.22, green: 0.68, blue: 0.52)
-
     var body: some View {
-        VStack(spacing: 0) {
-            BridgeColumnHeading(title: "Settings").frame(height: 44)
-            ScrollView {
-                VStack(spacing: 26) {
-                    deviceCard
-                    Button(action: onPair) {
-                        settingRow(relay.paired ? "Manage Pairing" : "Pair Android", icon: "iphone.radiowaves.left.and.right",
-                                   color: BridgePalette.blue, disclosure: true)
-                    }
-                    .buttonStyle(.plain)
-                    .background { card }
+        List {
+            Section {
+                deviceSummary
+                    .padding(.vertical, 8)
+                Button(action: onPair) {
+                    Label(relay.paired ? "Manage Pairing" : "Pair Android", systemImage: "iphone.radiowaves.left.and.right")
+                }
+                .frame(minHeight: 32)
+            }
 
-                    settingsGroup("Connection") {
-                        settingRow("Status", icon: "antenna.radiowaves.left.and.right", color: BridgePalette.blue,
-                                   value: connectionTitle, positive: relay.connected)
-                        divider
-                        settingRow("Encryption", icon: "lock.fill", color: Self.mint, value: relay.connected ? "On" : "—")
-                        divider
-                        Menu {
-                            Picker("Call audio connection", selection: $transport) {
-                                ForEach(VoiceTransport.allCases) { option in Text(option.title).tag(option) }
-                            }
-                        } label: {
-                            settingRow("Call Audio", icon: "phone.fill", color: Self.mint,
-                                       value: relay.canRootAudio ? transport.title : String(localized: "Unavailable"), disclosure: true)
-                        }
-                    }
+            Section {
+                Picker(selection: $transport) {
+                    ForEach(VoiceTransport.allCases) { option in Text(option.title).tag(option) }
+                } label: {
+                    Label("Call Audio", systemImage: "phone")
+                }
+                .pickerStyle(.menu)
+            } header: {
+                Text("Connection")
+            } footer: {
+                if relay.connected && !relay.canRootAudio {
+                    Text("Enable call audio in Bridge on Android.")
+                }
+            }
 
-                    if !relay.sims.isEmpty {
-                        settingsGroup("SIM Cards") {
-                            ForEach(Array(relay.sims.indices), id: \.self) { index in
-                                let sim = relay.sims[index]
-                                settingRow(LocalizedStringKey(sim.title), icon: "simcard.fill",
-                                           color: Self.mint, value: sim.carrier)
-                                if index != relay.sims.indices.last { divider }
-                            }
-                        }
-                    }
-
-                    settingsGroup("Tools") {
-                        NavigationLink {
-                            DeviceSettings(relay: relay)
+            if !relay.sims.isEmpty {
+                Section("SIM Cards") {
+                    ForEach(relay.sims) { sim in
+                        LabeledContent {
+                            Text(sim.carrier ?? "")
                         } label: {
-                            settingRow("Device and Alerts", icon: "iphone.gen3.radiowaves.left.and.right",
-                                       color: BridgePalette.blue, disclosure: true)
+                            Label(sim.title, systemImage: "simcard")
                         }
-                        .buttonStyle(.plain)
-                        divider
-                        NavigationLink {
-                            FileDeskView(desk: relay.files, enabled: relay.canFiles)
-                                .toolbar(.visible, for: .navigationBar)
-                        } label: {
-                            settingRow("Files", icon: "folder.fill", color: Self.signal, disclosure: true)
-                        }
-                        .buttonStyle(.plain)
-                        divider
-                        NavigationLink {
-                            BridgeHistoryView(relay: relay)
-                        } label: {
-                            settingRow("Android History", icon: "clock.arrow.circlepath", color: Self.mint, disclosure: true)
-                        }
-                        .buttonStyle(.plain)
-                        divider
-                        NavigationLink {
-                            BridgeActivityView(relay: relay)
-                        } label: {
-                            settingRow("Relay Activity", icon: "list.bullet.rectangle", color: BridgePalette.violet, disclosure: true)
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 42)
-                .padding(.bottom, 13)
             }
-        }
-    }
 
-    private var connectionTitle: String {
-        if relay.connected { return String(localized: "Connected · Encrypted") }
-        return relay.paired ? relay.status : String(localized: "Waiting for setup")
-    }
-
-    private var card: some View {
-        RoundedRectangle(cornerRadius: 25).fill(BridgePalette.panel(scheme))
-    }
-
-    private var deviceCard: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(LinearGradient(colors: [BridgePalette.blue, BridgePalette.violet],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 61, height: 61)
-                    .shadow(color: BridgePalette.blue.opacity(0.32), radius: 13, y: 5)
-                    .overlay {
-                        Image(systemName: "iphone.gen3")
-                            .font(.system(size: 27, weight: .medium))
-                            .foregroundStyle(.white)
-                    }
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Android phone")
-                        .font(.title3.weight(.semibold))
-                    Text(relay.paired ? "Paired Android device" : "Pair your SIM phone")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(relay.connected ? Self.positive : .secondary)
-                            .frame(width: 8, height: 8)
-                            .accessibilityHidden(true)
-                        Text(connectionTitle)
-                            .font(.subheadline)
-                            .foregroundStyle(relay.connected ? Self.positive : .secondary)
-                    }
+            Section("Tools") {
+                NavigationLink {
+                    DeviceSettings(relay: relay)
+                } label: {
+                    Label("Device and Alerts", systemImage: "bell")
                 }
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 0) {
-                endpoint("iphone")
-                Rectangle()
-                    .fill(relay.connected
-                          ? AnyShapeStyle(LinearGradient(colors: [BridgePalette.blue, BridgePalette.violet], startPoint: .leading, endPoint: .trailing))
-                          : AnyShapeStyle(BridgePalette.line(scheme)))
-                    .frame(height: 2)
-                    .shadow(color: relay.connected ? BridgePalette.blue.opacity(0.55) : .clear, radius: 5)
-                endpoint("iphone.gen3")
-            }
-            .accessibilityHidden(true)
-
-            if relay.connected && (relay.battery != nil || !relay.sims.isEmpty) {
-                HStack(spacing: 8) {
-                    if let battery = relay.battery {
-                        badge("\(battery)%", symbol: relay.charging ? "battery.100percent.bolt" : "battery.75percent", color: Self.positive)
-                    }
-                    if let carrier = relay.sims.compactMap(\.carrier).first(where: { !$0.isEmpty }) {
-                        badge(carrier, symbol: "antenna.radiowaves.left.and.right", color: Self.signal)
-                    }
+                NavigationLink {
+                    FileDeskView(desk: relay.files, enabled: relay.canFiles)
+                        .toolbar(.visible, for: .navigationBar)
+                } label: {
+                    Label("Files", systemImage: "folder")
+                }
+                NavigationLink {
+                    BridgeHistoryView(relay: relay)
+                } label: {
+                    Label("Android History", systemImage: "clock.arrow.circlepath")
+                }
+                NavigationLink {
+                    BridgeActivityView(relay: relay)
+                } label: {
+                    Label("Relay Activity", systemImage: "list.bullet.rectangle")
                 }
             }
         }
-        .padding(19)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { card }
-        .accessibilityElement(children: .contain)
+        .listStyle(.insetGrouped)
     }
 
-    private func endpoint(_ icon: String) -> some View {
-        Image(systemName: icon)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .frame(width: 30, height: 46)
-            .background {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(scheme == .dark ? .white.opacity(0.055) : .white.opacity(0.42))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(BridgePalette.line(scheme), lineWidth: 0.55) }
-            }
-    }
+    private var deviceSummary: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 12))
 
-    private func badge(_ title: String, symbol: String, color: Color) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background { Capsule().fill(color.opacity(0.14)) }
-    }
+        return layout {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Android phone")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
 
-    private func settingsGroup<Content: View>(_ heading: LocalizedStringKey,
-                                               @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(heading)
-                .foregroundStyle(.secondary)
+                Label {
+                    if relay.connected {
+                        Text("Connected")
+                    } else if relay.paired {
+                        Text(relay.status)
+                    } else {
+                        Text("Ready to pair")
+                    }
+                } icon: {
+                    Image(systemName: relay.connected ? "checkmark.circle.fill" : "circle.dashed")
+                        .foregroundStyle(relay.connected ? Color(uiColor: .systemGreen) : .secondary)
+                }
                 .font(.subheadline)
-                .padding(.leading, 19)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0, content: content)
-                .background { card }
-        }
-    }
+                .foregroundStyle(.secondary)
 
-    private var divider: some View {
-        Rectangle().fill(BridgePalette.line(scheme))
-            .frame(height: 0.55)
-            .padding(.leading, 57)
-            .padding(.trailing, 17)
-            .accessibilityHidden(true)
-    }
-
-    private func settingRow(_ title: LocalizedStringKey, icon: String, color: Color, value: String? = nil,
-                            positive: Bool = false, disclosure: Bool = false) -> some View {
-        HStack(spacing: 11) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(.white)
-                .frame(width: 31, height: 31)
-                .background { RoundedRectangle(cornerRadius: 7).fill(color) }
-                .accessibilityHidden(true)
-            Text(title).foregroundStyle(.primary)
-            Spacer(minLength: 5)
-            if let value {
-                Text(value).font(.subheadline)
-                    .foregroundStyle(positive ? Self.positive : .secondary)
-                    .multilineTextAlignment(.trailing)
+                if relay.connected {
+                    Label("Encrypted link", systemImage: "lock")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let battery = relay.battery {
+                        Label {
+                            if relay.charging {
+                                Text("\(battery)% · Charging")
+                            } else {
+                                Text("\(battery)%")
+                            }
+                        } icon: {
+                            Image(systemName: relay.charging ? "battery.100percent.bolt" : "battery.75percent")
+                        }
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                }
             }
-            if disclosure {
-                Image(systemName: "chevron.forward").font(.caption.weight(.medium))
-                    .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(spacing: 0) {
+                AndroidDevicePreview()
+                    .frame(width: 116, height: 122)
+                Text("Drag to rotate")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
     }
 }

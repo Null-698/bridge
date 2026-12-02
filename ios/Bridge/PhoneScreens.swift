@@ -6,7 +6,6 @@ import UserNotifications
 
 struct BridgeDialPad: View {
     let relay: Relay
-    @Environment(\.colorScheme) private var scheme
     @State private var number = ""
     @State private var account: String?
     @State private var addingContact = false
@@ -14,15 +13,17 @@ struct BridgeDialPad: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let scale = min(geometry.size.width / 402, geometry.size.height / 530)
+            let scale = min(1, geometry.size.width / 375, geometry.size.height / 550)
             VStack(spacing: 0) {
-                toolbar(scale)
-                Spacer(minLength: 8)
+                toolbar
+                Spacer(minLength: 0)
                 Text(formattedNumber)
-                    .font(.system(size: 44 * scale, weight: .light))
+                    .font(.system(size: 38 * scale))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .frame(height: 57 * scale)
+                    .minimumScaleFactor(0.42)
+                    .frame(height: 56 * scale)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                     .accessibilityLabel(number.isEmpty ? Text("Enter a phone number") : Text(number))
                     .contextMenu {
                         if !number.isEmpty {
@@ -31,47 +32,13 @@ struct BridgeDialPad: View {
                         Button("Paste", systemImage: "doc.on.clipboard", action: pasteNumber)
                     }
                 PhoneDigitGrid(scale: scale, inCall: false, onDigit: append)
-                    .padding(.top, 30 * scale)
-                HStack(spacing: 10 * scale) {
-                    Button(action: dial) {
-                        Capsule()
-                            .fill(PhoneScreenStyle.dialGradient)
-                            .overlay {
-                                Image(systemName: "phone.fill")
-                                    .font(.system(size: 27 * scale, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .shadow(color: PhoneScreenStyle.indigo.opacity(0.47), radius: 16 * scale, y: 6 * scale)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(number.isEmpty || relay.pendingAnswer != nil)
-                    .opacity(number.isEmpty ? 0.72 : 1)
-                    .accessibilityLabel("Call")
-
-                    Button {
-                        if !number.isEmpty { number.removeLast() }
-                    } label: {
-                        Capsule()
-                            .fill(PhoneScreenStyle.keyFill(scheme))
-                            .overlay {
-                                Image(systemName: "delete.left")
-                                    .font(.system(size: 23 * scale, weight: .medium))
-                            }
-                            .overlay { Capsule().strokeBorder(PhoneScreenStyle.keyBorder(scheme), lineWidth: 0.65) }
-                    }
-                    .buttonStyle(.plain)
-                    .frame(width: (geometry.size.width - 44 * scale) * 0.245)
-                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.55).onEnded { _ in number = "" })
-                    .accessibilityLabel("Delete digit")
-                    .accessibilityAction(named: Text("Clear number")) { number = "" }
-                }
-                .frame(height: 67 * scale)
-                .padding(.top, 10 * scale)
+                    .padding(.top, 18 * scale)
+                dialActions(scale: scale)
+                    .padding(.top, 12 * scale)
+                    .padding(.bottom, 20 * scale)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 22 * scale)
-            .padding(.top, 5 * scale)
-            .padding(.bottom, 28 * scale)
-            .frame(maxHeight: .infinity)
+            .padding(.horizontal, 20)
         }
         .sheet(isPresented: $addingContact) {
             BridgeNewContact(number: number) { addingContact = false }
@@ -93,7 +60,42 @@ struct BridgeDialPad: View {
         return number
     }
 
-    private func toolbar(_ scale: CGFloat) -> some View {
+    private func dialActions(scale: CGFloat) -> some View {
+        let diameter = PhoneDigitGrid.diameter * scale
+        let canCall = !number.isEmpty && relay.pendingAnswer == nil
+
+        return Button(action: dial) {
+            Image(systemName: "phone.fill")
+                .font(.system(size: 28 * scale, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .background(Color(uiColor: .systemGreen), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canCall)
+        .opacity(canCall ? 1 : 0.55)
+        .accessibilityLabel("Call")
+        .frame(width: diameter * 3 + PhoneDigitGrid.columnSpacing * scale * 2)
+        .overlay(alignment: .trailing) {
+            if !number.isEmpty {
+                Button {
+                    if !number.isEmpty { number.removeLast() }
+                } label: {
+                    Image(systemName: "delete.left.fill")
+                        .font(.system(size: 23 * scale))
+                        .foregroundStyle(.secondary)
+                        .frame(width: diameter, height: diameter)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.55).onEnded { _ in number = "" })
+                .accessibilityLabel("Delete digit")
+                .accessibilityAction(named: Text("Clear number")) { number = "" }
+            }
+        }
+    }
+
+    private var toolbar: some View {
         HStack {
             if !relay.callAccounts.isEmpty {
                 Menu {
@@ -106,22 +108,22 @@ struct BridgeDialPad: View {
                 } label: {
                     Label(relay.callAccounts.first(where: { $0.id == account })?.label ?? "SIM", systemImage: "simcard")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(PhoneScreenStyle.accent(scheme))
+                        .foregroundStyle(BridgePalette.accent)
                 }
             }
             Spacer()
             Button { addingContact = true } label: {
                 Image(systemName: "person.crop.circle.badge.plus")
-                    .font(.system(size: 29 * scale, weight: .semibold))
-                    .foregroundStyle(PhoneScreenStyle.accent(scheme))
-                    .frame(width: max(44, 40 * scale), height: max(44, 40 * scale))
+                    .font(.title2)
+                    .foregroundStyle(BridgePalette.accent)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .disabled(number.isEmpty)
             .opacity(number.isEmpty ? 0.55 : 1)
             .accessibilityLabel("Add contact")
         }
-        .frame(height: max(44, 46 * scale))
+        .frame(minHeight: 44)
     }
 
     private func append(_ digit: Character) {
@@ -196,7 +198,7 @@ struct BridgeCallScreen: View {
             .padding(.bottom, 34 * scale)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                callBackground(ringing: call?.state == .ringing)
+                Color(uiColor: .systemBackground)
                     .ignoresSafeArea()
             }
         }
@@ -294,7 +296,7 @@ struct BridgeCallScreen: View {
         let initials = name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first)
         return VStack(spacing: 0) {
             ZStack {
-                Circle().fill(PhoneScreenStyle.avatarGradient)
+                Circle().fill(Color(uiColor: .systemIndigo))
                 if let stored = relay.store.contactPhotos?[key], let photo = UIImage(data: stored) {
                     Image(uiImage: photo).resizable().scaledToFill().clipShape(Circle())
                 } else if name == call.number || call.number.isEmpty && call.name.isEmpty {
@@ -305,7 +307,6 @@ struct BridgeCallScreen: View {
                 }
             }
             .frame(width: size, height: size)
-            .shadow(color: PhoneScreenStyle.salmon.opacity(0.22), radius: 22 * scale)
             .accessibilityHidden(true)
 
             Text(name)
@@ -436,7 +437,6 @@ struct BridgeCallScreen: View {
                             .foregroundStyle(.white)
                     }
                     .frame(width: 76 * scale, height: 76 * scale)
-                    .shadow(color: PhoneScreenStyle.hangUp.opacity(0.43), radius: 18 * scale, y: 6 * scale)
             }
             .buttonStyle(.plain)
             .disabled(!canAnswer)
@@ -525,25 +525,6 @@ struct BridgeCallScreen: View {
         }
     }
 
-    private func callBackground(ringing: Bool) -> some View {
-        GeometryReader { geometry in
-            ZStack {
-                LinearGradient(stops: [
-                    .init(color: ringing ? Color(phoneHex: 0x321A24) : Color(phoneHex: 0x19322F), location: 0),
-                    .init(color: ringing ? Color(phoneHex: 0x47232D) : Color(phoneHex: 0x23493E), location: 0.24),
-                    .init(color: ringing ? Color(phoneHex: 0x21151C) : Color(phoneHex: 0x14201F), location: 0.53),
-                    .init(color: Color(phoneHex: 0x101322), location: 0.69),
-                    .init(color: Color(phoneHex: 0x222746), location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-                RadialGradient(colors: [
-                    (ringing ? Color(phoneHex: 0x723341) : Color(phoneHex: 0x316A56)).opacity(0.86),
-                    .clear
-                ], center: UnitPoint(x: 0.43, y: 0.23), startRadius: 12, endRadius: geometry.size.width * 0.76)
-                RadialGradient(colors: [Color(phoneHex: 0x333967).opacity(0.82), .clear],
-                               center: UnitPoint(x: 0.55, y: 1), startRadius: 0, endRadius: geometry.size.width * 0.80)
-            }
-        }
-    }
 }
 
 struct BridgeNewContact: UIViewControllerRepresentable {
@@ -579,13 +560,16 @@ private struct PhoneDigitGrid: View {
     let scale: CGFloat
     let inCall: Bool
     let onDigit: (Character) -> Void
-    @Environment(\.colorScheme) private var scheme
+
+    static let diameter: CGFloat = 76
+    static let columnSpacing: CGFloat = 24
 
     private let digits = Array("123456789*0#")
     private let letters = ["", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""]
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10 * scale), count: 3), spacing: 10 * scale) {
+        let column = GridItem(.fixed(Self.diameter * scale), spacing: Self.columnSpacing * scale)
+        LazyVGrid(columns: Array(repeating: column, count: 3), spacing: 10 * scale) {
             ForEach(digits.indices, id: \.self) { index in
                 let digit = digits[index]
                 if digit == "0" && !inCall {
@@ -617,7 +601,7 @@ private struct PhoneDigitGrid: View {
     private func key(_ digit: Character, letters: String) -> some View {
         VStack(spacing: -1 * scale) {
             Text(String(digit))
-                .font(.system(size: 32 * scale, weight: .light))
+                .font(.system(size: 32 * scale))
             if !letters.isEmpty {
                 Text(letters)
                     .tracking((digit == "0" ? 0 : 1.9) * scale)
@@ -625,16 +609,9 @@ private struct PhoneDigitGrid: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 66 * scale)
-        .background {
-            RoundedRectangle(cornerRadius: 24 * scale)
-                .fill(inCall ? .white.opacity(0.13) : PhoneScreenStyle.keyFill(scheme))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 24 * scale)
-                .strokeBorder(inCall ? .white.opacity(0.16) : PhoneScreenStyle.keyBorder(scheme), lineWidth: 0.65)
-        }
+        .frame(width: Self.diameter * scale, height: Self.diameter * scale)
+        .background(Color(uiColor: .systemGray5), in: Circle())
+        .contentShape(Circle())
     }
 }
 
@@ -664,7 +641,7 @@ private struct CallControlLabel: View {
                 .overlay {
                     Image(systemName: symbol)
                         .font(.system(size: size * 0.40, weight: .semibold))
-                        .foregroundStyle(on ? Color(phoneHex: 0x172138) : .white)
+                        .foregroundStyle(on ? Color(uiColor: .systemBackground) : .white)
                 }
                 .frame(width: size, height: size)
             Text(title)
@@ -704,10 +681,9 @@ private struct AnswerCallSlider: View {
                     .overlay {
                         Image(systemName: "phone.fill")
                             .font(.system(size: 24 * scale, weight: .semibold))
-                            .foregroundStyle(Color(phoneHex: 0x073124))
+                            .foregroundStyle(Color.white)
                     }
                     .frame(width: knob, height: knob)
-                    .shadow(color: PhoneScreenStyle.answer.opacity(0.59), radius: 13 * scale)
                     .padding(.leading, 5 * scale)
                     .offset(x: translation)
             }
@@ -734,32 +710,6 @@ private struct AnswerCallSlider: View {
 }
 
 private enum PhoneScreenStyle {
-    static let indigo = Color(phoneHex: 0x6259EF)
-    static let salmon = Color(phoneHex: 0xFF828D)
-    static let hangUp = Color(phoneHex: 0xFF686B)
-    static let answer = Color(phoneHex: 0x61DEAB)
-    static let dialGradient = LinearGradient(colors: [Color(phoneHex: 0x595DF0), Color(phoneHex: 0x754DDF)],
-                                             startPoint: .leading, endPoint: .trailing)
-    static let avatarGradient = LinearGradient(colors: [Color(phoneHex: 0xFF9A90), Color(phoneHex: 0xFF6F89)],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static func accent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(phoneHex: 0xB1B9FA) : Color(phoneHex: 0x4646C6)
-    }
-
-    static func keyFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(phoneHex: 0x30303C).opacity(0.85) : Color(phoneHex: 0xE9E9F0).opacity(0.73)
-    }
-
-    static func keyBorder(_ scheme: ColorScheme) -> Color {
-        .white.opacity(scheme == .dark ? 0.13 : 0.24)
-    }
-}
-
-private extension Color {
-    init(phoneHex: UInt32) {
-        self.init(red: Double((phoneHex >> 16) & 0xff) / 255,
-                  green: Double((phoneHex >> 8) & 0xff) / 255,
-                  blue: Double(phoneHex & 0xff) / 255)
-    }
+    static let hangUp = Color(uiColor: .systemRed)
+    static let answer = Color(uiColor: .systemGreen)
 }

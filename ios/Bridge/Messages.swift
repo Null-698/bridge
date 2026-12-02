@@ -67,7 +67,6 @@ struct MessagesView: View {
     @Binding var query: String
     let onCompose: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @State private var unreadOnly = false
     @State private var editing = false
     @State private var selected = Set<String>()
@@ -134,7 +133,7 @@ struct MessagesView: View {
                 .frame(minHeight: 44)
                 .background { BridgeGlass() }
                 .buttonStyle(.plain)
-                .foregroundStyle(BridgePalette.accent(scheme))
+                .foregroundStyle(BridgePalette.accent)
             }
             .overlay(alignment: .trailing) {
                 HStack(spacing: 0) {
@@ -168,7 +167,7 @@ struct MessagesView: View {
                         .frame(width: 50, height: 44)
                         .buttonStyle(.plain)
                 }
-                .foregroundStyle(BridgePalette.accent(scheme))
+                .foregroundStyle(BridgePalette.accent)
                 .background { BridgeGlass() }
             }
             .padding(.horizontal, 16)
@@ -182,7 +181,7 @@ struct MessagesView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: selected.contains(thread.id) ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(BridgePalette.accent(scheme))
+                        .foregroundStyle(BridgePalette.accent)
                         .accessibilityHidden(true)
                     row(thread)
                 }
@@ -213,8 +212,8 @@ struct MessagesView: View {
                         Text("\(unread)")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 5).padding(.vertical, 2)
-                            .foregroundStyle(BridgePalette.accent(scheme))
-                            .background { Capsule().fill(BridgePalette.selection(scheme)) }
+                            .foregroundStyle(BridgePalette.accent)
+                            .background { Capsule().fill(BridgePalette.selection) }
                             .accessibilityLabel("\(unread) unread")
                     }
                     Spacer(minLength: 0)
@@ -231,7 +230,7 @@ struct MessagesView: View {
         .frame(minHeight: 81)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
-            Rectangle().fill(BridgePalette.line(scheme)).frame(height: 0.65).padding(.leading, 56)
+            Rectangle().fill(BridgePalette.line).frame(height: 0.65).padding(.leading, 56)
                 .accessibilityHidden(true)
         }
     }
@@ -252,7 +251,6 @@ struct ConversationView: View {
     let key: String
     let number: String
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
     @State private var draft = ""
     @State private var subscription: Int?
     @State private var showError = false
@@ -337,9 +335,7 @@ struct ConversationView: View {
         }
         .padding(.bottom, 14)
         .background {
-            LinearGradient(colors: [scheme == .dark ? .black.opacity(0.8) : .white.opacity(0.8), .clear],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
+            Color(uiColor: .systemBackground).ignoresSafeArea(edges: .top)
         }
     }
 
@@ -348,17 +344,16 @@ struct ConversationView: View {
             Text(message.body)
                 .textSelection(.enabled)
                 .font(.body)
-                .foregroundStyle(message.incoming ? Color.primary : .white)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background {
                     let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: message.incoming ? 5 : 18,
                                                        bottomTrailingRadius: message.incoming ? 18 : 5, topTrailingRadius: 18)
                     if message.incoming {
-                        shape.fill(BridgePalette.panel(scheme))
+                        shape.fill(Color(uiColor: .secondarySystemFill))
                     } else {
-                        shape.fill(LinearGradient(colors: [BridgePalette.blue, BridgePalette.violet],
-                                                  startPoint: .leading, endPoint: .trailing))
+                        shape.fill(Color(uiColor: .systemGreen).opacity(0.22))
                     }
                 }
             if let status = message.status {
