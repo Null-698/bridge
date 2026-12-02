@@ -8,6 +8,8 @@
         B10000000000000000000002 = {isa = PBXBuildFile; fileRef = B20000000000000000000002; };
         B10000000000000000000003 = {isa = PBXBuildFile; fileRef = B20000000000000000000003; };
         B10000000000000000000004 = {isa = PBXBuildFile; fileRef = B20000000000000000000004; };
+        B10000000000000000000008 = {isa = PBXBuildFile; fileRef = B20000000000000000000008; };
+        B20000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceLink.swift; sourceTree = "<group>"; };
         B20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeApp.swift; sourceTree = "<group>"; };
         B20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Relay.swift; sourceTree = "<group>"; };
         B20000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayStore.swift; sourceTree = "<group>"; };
@@ -23,7 +25,7 @@
             isa = PBXGroup;
             path = Bridge;
             sourceTree = "<group>";
-            children = (B20000000000000000000001, B20000000000000000000002, B20000000000000000000003, B20000000000000000000004, B20000000000000000000005);
+            children = (B20000000000000000000001, B20000000000000000000002, B20000000000000000000003, B20000000000000000000004, B20000000000000000000005, B20000000000000000000008);
         };
         B30000000000000000000003 = {
             isa = PBXGroup;
@@ -34,7 +36,7 @@
         B40000000000000000000001 = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (B10000000000000000000001, B10000000000000000000002, B10000000000000000000003, B10000000000000000000004);
+            files = (B10000000000000000000001, B10000000000000000000002, B10000000000000000000003, B10000000000000000000004, B10000000000000000000008);
             runOnlyForDeploymentPostprocessing = 0;
         };
         B40000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };

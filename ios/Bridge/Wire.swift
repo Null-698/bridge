@@ -17,6 +17,14 @@ struct Packet: Codable {
     var canSendSMS: Bool?
     var callId: String?
     var request: String?
+    var canDial: Bool?
+    var canRootAudio: Bool?
+    var activeCall: String?
+    var hosts: [String]?
+    var port: UInt16?
+    var audioKey: String?
+    var audioRunning: Bool?
+    var audioEnded: Bool?
 }
 
 enum WireError: Error {

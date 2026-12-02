@@ -26,6 +26,7 @@ struct BridgeView: View {
     @State private var key = ""
     @State private var confirmingForget = false
     @State private var composing = false
+    @State private var dialing = false
 
     var body: some View {
         NavigationStack {
@@ -56,6 +57,9 @@ struct BridgeView: View {
             .sheet(isPresented: $composing) {
                 SMSComposer(relay: relay)
             }
+            .sheet(isPresented: $dialing) {
+                DialSheet(relay: relay)
+            }
             .confirmationDialog("Forget Android and clear this feed?", isPresented: $confirmingForget, titleVisibility: .visible) {
                 Button("Forget and clear", role: .destructive) { Task { await relay.forget() } }
             }
@@ -69,10 +73,30 @@ struct BridgeView: View {
                 if relay.canAnswer {
                     Button("Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
                         .disabled(relay.pendingAnswer != nil)
-                    Text("Use the Android phone for call audio.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if relay.activeCall != nil {
+                Label("Call active on Android", systemImage: "phone.connection")
+                if relay.canRootAudio {
+                    if relay.audioRequested {
+                        Button("Use Android audio", systemImage: "iphone", action: relay.leaveCallAudio)
+                    } else {
+                        Button("Use iPhone audio", systemImage: "headphones") {
+                            Task { await relay.startCallAudio() }
+                        }
+                    }
+                }
+                if relay.canAnswer {
+                    Button("End call on Android", systemImage: "phone.down.fill", role: .destructive, action: relay.endCall)
+                        .disabled(relay.pendingAnswer != nil)
                 }
             }
             if let result = relay.callResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
+            if let result = relay.audioStatus { Text(result).font(.footnote).foregroundStyle(.secondary) }
+            if relay.canDial {
+                Button("Dial on Android", systemImage: "circle.grid.3x3") { dialing = true }
+                    .disabled(relay.activeCall != nil || relay.ringingCall != nil || relay.pendingAnswer != nil)
+            }
             Button("New SMS", systemImage: "square.and.pencil") { composing = true }
                 .disabled(!relay.connected || !relay.canSendSMS || relay.pendingSMS != nil)
             if relay.connected && !relay.canSendSMS {
@@ -110,6 +134,35 @@ struct BridgeView: View {
                 .disabled(!relay.pickerReady || key.trimmingCharacters(in: .whitespacesAndNewlines).count != 32)
             }
             Button("Enable iPhone alerts", systemImage: "bell") { Task { await relay.enableAlerts() } }
+        }
+    }
+}
+
+private struct DialSheet: View {
+    let relay: Relay
+    @Environment(\.dismiss) private var dismiss
+    @State private var number = ""
+    @State private var rejected = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Phone number", text: $number)
+                    .keyboardType(.phonePad)
+                    .textContentType(.telephoneNumber)
+                Button("Call from Android", systemImage: "phone") {
+                    if relay.dial(number) { dismiss() }
+                    else { rejected = true }
+                }
+                .disabled(number.isEmpty || !relay.connected)
+                if rejected { Text("Check the number and the Android connection.").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Dial")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 }

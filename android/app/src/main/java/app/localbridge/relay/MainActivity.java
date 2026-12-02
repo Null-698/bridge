@@ -25,6 +25,8 @@ public final class MainActivity extends Activity {
     private Switch contacts;
     private Switch answer;
     private Switch sendSms;
+    private Switch dial;
+    private Switch rootAudio;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -58,7 +60,19 @@ public final class MainActivity extends Activity {
         sms = toggle(page, "Incoming SMS", "sms", false);
         contacts = toggle(page, "Contacts when requested", "contacts", false);
         page.addView(text("Allow actions from your paired iPhone", 21));
-        answer = toggle(page, "Answer calls on this Android phone", "answer", false);
+        answer = toggle(page, "Answer and end calls on Android", "answer", false);
+        dial = toggle(page, "Place voice calls from this Android phone", "dial", false);
+        rootAudio = toggle(page, "Route active call audio to iPhone using root", "rootAudio", false);
+        rootAudio.setOnCheckedChangeListener((view, checked) -> {
+            if (!checked) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Enable root call audio?")
+                    .setMessage("When you choose iPhone audio during a call, Bridge uses your existing Android root manager to access both sides of the call. Audio is sent over local Wi-Fi to the paired iPhone.")
+                    .setNegativeButton("Cancel", (dialog, which) -> rootAudio.setChecked(false))
+                    .setOnCancelListener(dialog -> rootAudio.setChecked(false))
+                    .setPositiveButton("Enable", null)
+                    .show();
+        });
         sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
         button(page, "Start or update relay", () -> {
             updateSettings();
@@ -66,8 +80,11 @@ public final class MainActivity extends Activity {
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked() || answer.isChecked()) require(permissions, Manifest.permission.READ_PHONE_STATE);
+            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked()) {
+                require(permissions, Manifest.permission.READ_PHONE_STATE);
+            }
             if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
+            if (dial.isChecked()) require(permissions, Manifest.permission.CALL_PHONE);
             if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
             if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
             if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
@@ -103,7 +120,8 @@ public final class MainActivity extends Activity {
     private void updateSettings() {
         RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
-                .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked()).commit();
+                .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
+                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked()).commit();
     }
 
     private void startRelay() {

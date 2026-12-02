@@ -12,12 +12,16 @@
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Bridge pairs with your Android phone to receive its calls, messages, and contacts.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Bridge sends your microphone audio to the paired Android phone during calls you route to this iPhone.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Bridge sends call audio directly between your phones over local Wi-Fi.</string>
     <key>NSAccessorySetupKitSupports</key>
     <array><string>Bluetooth</string></array>
     <key>NSAccessorySetupBluetoothServices</key>
     <array><string>FC8CBE53-DAE4-4DAE-A19A-5FE64D91C37E</string></array>
     <key>UIBackgroundModes</key>
-    <array><string>bluetooth-central</string></array>
+    <array><string>bluetooth-central</string><string>audio</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>
     <array><string>UIInterfaceOrientationPortrait</string></array>

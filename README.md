@@ -1,12 +1,12 @@
 # Bridge
 
-Bridge relays updates from your Android phone to your iPhone over Bluetooth LE. The apps communicate directly using a private pairing key. There is no account, license check, or relay server.
+Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair over Bluetooth LE, and optional two-way call audio uses encrypted local Wi-Fi. There is no account, license check, or relay server.
 
 ## Features
 
 - Android 13 or later on a phone that supports Bluetooth LE advertising.
 - iPhone on iOS 26 or later.
-- Incoming call alerts, answering on Android from the iPhone, incoming and outgoing SMS, and contact sync on request. Android plays the call audio on its own speaker, earpiece, or headset. Bridge does not relay cellular audio or place outgoing calls.
+- Incoming call alerts, dialing, answering and ending calls on Android, incoming and outgoing SMS, and contact sync on request. The Android SIM handles the call or SMS.
 - Android must grant the relevant permissions. Outgoing SMS uses Android’s default SMS SIM. The contact snapshot includes up to 300 phone-number entries.
 
 ## Pair the phones
@@ -15,7 +15,16 @@ Bridge relays updates from your Android phone to your iPhone over Bluetooth LE. 
 2. Open Bridge on your iPhone and enter the key displayed on Android. Choose **Bridge Android** in Apple’s accessory picker. Keep the key private.
 3. Enable iPhone alerts and try an incoming SMS or call. The notification omits the sender and message body. Open Bridge to view the saved event.
 4. Select **Sync Android contacts** on the iPhone after approving contact sharing on Android.
-5. To answer or send SMS from Bridge on iPhone, enable each action separately in Bridge on Android and start or update the relay. When the Android phone rings, tap **Answer on Android** and use the Android phone to talk. Use **New SMS** to send through Android, then check the send result in Bridge. An Android send result confirms that the SMS was sent, not that the recipient received it.
+5. Enable the Android permissions for the actions you want, then select **Start or update relay**. On iPhone, select **Answer on Android**, **Dial on Android**, or **New SMS**. Check the SMS send result in Bridge. It describes whether Android sent the message; recipient delivery is separate.
+
+## Two-way call audio
+
+1. Install Bridge on an Android 13+ phone that already has a root manager. Enable **Route active call audio to iPhone using root** and start or update the relay.
+2. Connect both phones to the same local Wi-Fi network or join the Android phone’s hotspot from the iPhone.
+3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone and Local Network access on iPhone and grant the root request on Android when prompted.
+4. Verify both directions of audio with the other caller. Use **Use Android audio** or disconnect Bridge to end the local audio session without ending the call.
+
+Bridge starts the bundled root helper only for an explicitly selected active call. The root helper handles PCM through private process pipes; the normal app sends authenticated, encrypted UDP packets over the LAN. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. This path needs on-device testing.
 
 Android keeps up to 80 undelivered events. It removes an event from that queue after the iPhone saves and acknowledges it. The iPhone keeps up to 200 events in an app-private, device-protected file and uses the Keychain for the pairing key.
 
