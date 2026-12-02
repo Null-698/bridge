@@ -6,14 +6,16 @@ import UserNotifications
 
 struct BridgeDialPad: View {
     let relay: Relay
-    @State private var number = ""
+    @Binding var number: String
+    let onClose: () -> Void
     @State private var account: String?
     @State private var addingContact = false
     @State private var dialError: String?
 
     var body: some View {
         GeometryReader { geometry in
-            let scale = min(1, geometry.size.width / 375, geometry.size.height / 550)
+            let gridWidth = 3 * PhoneDigitGrid.diameter + 2 * PhoneDigitGrid.columnSpacing
+            let scale = max(0.1, min(1.25, (geometry.size.width - 36) / gridWidth, (geometry.size.height - 44) / 530))
             VStack(spacing: 0) {
                 toolbar
                 Spacer(minLength: 0)
@@ -38,7 +40,7 @@ struct BridgeDialPad: View {
                     .padding(.bottom, 20 * scale)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 18)
         }
         .sheet(isPresented: $addingContact) {
             BridgeNewContact(number: number) { addingContact = false }
@@ -96,7 +98,10 @@ struct BridgeDialPad: View {
     }
 
     private var toolbar: some View {
-        HStack {
+        HStack(spacing: 12) {
+            Button("Done", action: onClose)
+                .frame(minHeight: 44)
+            Spacer()
             if !relay.callAccounts.isEmpty {
                 Menu {
                     Picker("Voice SIM", selection: $account) {
@@ -111,7 +116,6 @@ struct BridgeDialPad: View {
                         .foregroundStyle(BridgePalette.accent)
                 }
             }
-            Spacer()
             Button { addingContact = true } label: {
                 Image(systemName: "person.crop.circle.badge.plus")
                     .font(.title2)
@@ -379,7 +383,7 @@ struct BridgeCallScreen: View {
                     .font(.system(size: 28 * scale, weight: .light))
                     .lineLimit(1)
                     .frame(height: 32 * scale)
-                PhoneDigitGrid(scale: 0.80 * scale, inCall: true) { digit in
+                PhoneDigitGrid(scale: 0.86 * scale, inCall: true) { digit in
                     if keypadDigits.count == 28 { keypadDigits.removeFirst() }
                     keypadDigits.append(digit)
                     relay.sendKeypadDigit(digit)

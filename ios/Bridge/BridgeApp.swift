@@ -43,7 +43,7 @@ struct BridgeApp: App {
 
 struct BridgeView: View {
     private enum Tab: String, CaseIterable, Identifiable {
-        case calls, contacts, messages, keypad, settings
+        case calls, contacts, messages, settings
 
         var id: Self { self }
 
@@ -53,7 +53,6 @@ struct BridgeView: View {
             case .contacts: "Contacts"
             case .messages: "Messages"
             case .settings: "Settings"
-            case .keypad: "Keypad"
             }
         }
 
@@ -63,7 +62,6 @@ struct BridgeView: View {
             case .contacts: "person.crop.circle.fill"
             case .messages: "bubble.fill"
             case .settings: "gearshape.fill"
-            case .keypad: "circle.grid.3x3.fill"
             }
         }
     }
@@ -78,6 +76,8 @@ struct BridgeView: View {
     @State private var callScreen = false
     @State private var minimizedCall: String?
     @State private var callStarts: [String: Date] = [:]
+    @State private var keypadOpen = false
+    @State private var keypadNumber = ""
     @State private var contactQuery = ""
     @State private var messageQuery = ""
 
@@ -94,6 +94,17 @@ struct BridgeView: View {
                 }
                 .tabItem { Label(item.title, systemImage: item.icon) }
                 .tag(item)
+            }
+        }
+        .accessibilityHidden(keypadOpen)
+        .allowsHitTesting(!keypadOpen)
+        .overlay {
+            if keypadOpen {
+                VStack(spacing: 0) {
+                    if focusedCall != nil && !callScreen { resumeCallBar }
+                    BridgeDialPad(relay: relay, number: $keypadNumber) { keypadOpen = false }
+                }
+                .background { BridgeCanvas() }
             }
         }
         .tint(BridgePalette.accent)
@@ -147,6 +158,20 @@ struct BridgeView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if focusedCall != nil && !callScreen { resumeCallBar }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button("Open keypad", systemImage: "circle.grid.3x3.fill") { keypadOpen = true }
+                    .labelStyle(.iconOnly)
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 54, height: 54)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(BridgePalette.line.opacity(0.45), lineWidth: 0.5) }
+                    .contentShape(Circle())
+                    .buttonStyle(.plain)
+                    .foregroundStyle(BridgePalette.accent)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 5)
+            }
             .background { BridgeCanvas() }
             .navigationTitle(item == .settings ? item.title : "")
             .navigationBarTitleDisplayMode(item == .settings ? .large : .inline)
@@ -164,8 +189,6 @@ struct BridgeView: View {
             MessagesView(relay: relay, query: $messageQuery) { compose("") }
         case .settings:
             BridgeSettingsView(relay: relay) { pairing = true }
-        case .keypad:
-            BridgeDialPad(relay: relay)
         }
     }
 
@@ -789,90 +812,6 @@ struct BridgeContactDetail: View {
     }
 }
 
-private struct BridgePairingView: View {
-    let relay: Relay
-    @Environment(\.dismiss) private var dismiss
-    @State private var key = ""
-    @State private var confirmingForget = false
-    @State private var scanning = false
-    @State private var scannerUnavailable = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Label(relay.status, systemImage: relay.connected ? "checkmark.circle.fill" : "circle.dashed")
-                        .accessibilityIdentifier("connection-status")
-                    if !relay.connected {
-                        SecureField("Android pairing key", text: $key)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .font(.system(.body, design: .monospaced))
-                    }
-                    if relay.paired {
-                        if !relay.connected {
-                            Button("Reconnect") {
-                                relay.reconnect(code: key)
-                                key = ""
-                            }
-                        }
-                        Button("Forget Android", role: .destructive) { confirmingForget = true }
-                    } else {
-                        Button("Scan pairing QR code", systemImage: "qrcode.viewfinder") {
-                            Task {
-                                if DataScannerViewController.isSupported,
-                                   await AVCaptureDevice.requestAccess(for: .video),
-                                   DataScannerViewController.isAvailable {
-                                    scanning = true
-                                } else {
-                                    scannerUnavailable = true
-                                }
-                            }
-                        }
-                        Button(relay.usesSystemPicker ? LocalizedStringKey("Choose Android accessory") : LocalizedStringKey("Pair Android"),
-                               systemImage: "iphone.radiowaves.left.and.right") {
-                            Task {
-                                await relay.pair(code: key)
-                                key = ""
-                            }
-                        }
-                        .disabled(!relay.pickerReady || key.trimmingCharacters(in: .whitespacesAndNewlines).count != 32)
-                    }
-                } footer: {
-                    if !relay.paired {
-                        Text("Start the relay in Bridge on Android, then scan its QR code or enter its pairing key.")
-                    }
-                }
-                Section {
-                    Button("Enable iPhone alerts", systemImage: "bell") { Task { await relay.enableAlerts() } }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background { BridgeCanvas() }
-            .navigationTitle("Connection")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
-        .sheet(isPresented: $scanning) {
-            PairingScanner {
-                scanning = false
-                key = $0
-            }
-            .ignoresSafeArea()
-        }
-        .alert("QR scanner unavailable", isPresented: $scannerUnavailable) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Allow camera access in iPhone Settings or enter the pairing key manually.")
-        }
-        .confirmationDialog("Forget Android and clear this feed?", isPresented: $confirmingForget, titleVisibility: .visible) {
-            Button("Forget and clear", role: .destructive) { Task { await relay.forget() } }
-        }
-    }
-}
-
 struct BridgeHistoryView: View {
     let relay: Relay
 
@@ -1080,7 +1019,7 @@ private struct EventRow: View {
 }
 
 
-private struct PairingScanner: UIViewControllerRepresentable {
+struct PairingScanner: UIViewControllerRepresentable {
     let onCode: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }

@@ -278,12 +278,15 @@ final class Relay: NSObject {
         }
     }
 
-    func enableAlerts() async {
+    @discardableResult
+    func enableAlerts() async -> Bool {
         do {
             let approved = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             if !approved { status = "Enable Bridge alerts in Settings → Notifications." }
+            return approved
         } catch {
             status = "Couldn’t request notification permission."
+            return false
         }
     }
 

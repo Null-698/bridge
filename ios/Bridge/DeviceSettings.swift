@@ -93,6 +93,10 @@ struct DeviceSettings: View {
 struct BridgePrivacyGate: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("appLock") private var enabled = false
+    @AppStorage("bridgeSetupFinished") private var setupFinished = false
+    @AppStorage("bridgeSetupStarted") private var setupStarted = false
+    @State private var firstLaunchChecked = false
+    @State private var setupOpen = false
     @State private var unlocked = false
     @State private var authenticating = false
     @State private var failed = false
@@ -110,8 +114,23 @@ struct BridgePrivacyGate: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { BridgeCanvas() }
+            } else if setupOpen || (!firstLaunchChecked && !setupFinished && (setupStarted || !relay.paired)) {
+                BridgeSetupView(relay: relay) {
+                    setupFinished = true
+                    setupStarted = false
+                    setupOpen = false
+                }
+                .onAppear {
+                    setupOpen = true
+                    setupStarted = true
+                    firstLaunchChecked = true
+                }
             } else {
                 BridgeView(relay: relay)
+                    .onAppear {
+                        firstLaunchChecked = true
+                        if relay.paired { setupFinished = true }
+                    }
             }
         }
             .onChange(of: phase) { _, phase in

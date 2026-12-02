@@ -25,6 +25,8 @@ public final class MainActivity extends Activity {
     private static final int FILE = 2;
     private static final int HOTSPOT = 3;
     private static final int PHONE_ROLE = 4;
+    private static final int SETUP_ACCESS = 5;
+    private static final int SETUP_BLUETOOTH = 6;
     private TextView fileStatus;
     private TextView hotspotStatus;
     private Button acceptFile;
@@ -61,6 +63,8 @@ public final class MainActivity extends Activity {
     private enum Page { HOME, FILES, SETTINGS }
 
     private BridgeUi ui;
+    private BridgeSetup setup;
+    private FrameLayout appContent;
     private final ArrayList<LinearLayout> pages = new ArrayList<>();
     private final ArrayList<View> tabs = new ArrayList<>();
     private Page page = Page.HOME;
@@ -89,13 +93,16 @@ public final class MainActivity extends Activity {
         screen.addView(ui.glow(), new FrameLayout.LayoutParams(-1, -1));
         var content = new FrameLayout(this);
         screen.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        appContent = new FrameLayout(this);
+        content.addView(appContent, new FrameLayout.LayoutParams(-1, -1));
         var footer = navigation();
         var footerLayout = new FrameLayout.LayoutParams(-1, ui.dp(62), Gravity.BOTTOM);
-        content.addView(footer, footerLayout);
+        appContent.addView(footer, footerLayout);
 
-        addPage(content, home());
-        addPage(content, fileTools());
-        addPage(content, settings());
+        addPage(appContent, home());
+        addPage(appContent, fileTools());
+        addPage(appContent, settings());
+        setup = new BridgeSetup(this, ui, content);
         footer.bringToFront();
         screen.setOnApplyWindowInsetsListener((view, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -104,22 +111,32 @@ public final class MainActivity extends Activity {
         });
         setContentView(screen);
         viewPage(state != null ? Page.valueOf(state.getString("page", Page.HOME.name())) : Page.HOME);
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, () -> {
-            if (page == Page.HOME) finish();
-            else viewPage(Page.HOME);
-        });
+        var preferences = RelayState.preferences(this);
+        boolean setupInterrupted = preferences.contains("bridgeSetupStep");
+        boolean firstRun = !preferences.getBoolean("bridgeSetupGuideSeen", false)
+                && (setupInterrupted || !preferences.getBoolean("uiSetupComplete", false));
+        if (firstRun || state != null && state.getBoolean("setupOpen")) setup.begin();
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::handleBack);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("page", page.name());
+        state.putBoolean("setupOpen", setup.isShowing());
     }
 
     @SuppressWarnings("deprecation")
-    @Override public void onBackPressed() {
-        if (page == Page.HOME) super.onBackPressed();
+    @Override public void onBackPressed() { handleBack(); }
+
+    private void handleBack() {
+        if (setup.isShowing()) setup.back();
+        else if (page == Page.HOME) finish();
         else viewPage(Page.HOME);
     }
+
+    void coverForSetup() { appContent.setVisibility(View.GONE); }
+
+    void restoreAfterSetup() { appContent.setVisibility(View.VISIBLE); }
 
     private void addPage(FrameLayout body, LinearLayout contents) {
         var scroll = new ScrollView(this);
@@ -415,16 +432,58 @@ public final class MainActivity extends Activity {
         scroll.post(() -> scroll.smoothScrollTo(0, anchor.getTop()));
     }
 
-    private void showGuide() {
-        new AlertDialog.Builder(this).setTitle("Set up this phone")
-                .setItems(new String[] {"Permissions", getString(R.string.pair_title), "Call audio"}, (dialog, selection) -> {
-                    switch (selection) {
-                        case 0 -> openSettings(callsSection);
-                        case 1 -> openPairing();
-                        case 2 -> openSettings(audioSection);
-                    }
-                })
-                .setNegativeButton(getString(R.string.done), null).show();
+    private void showGuide() { setup.begin(); }
+
+    void openSetupAudioSettings() { openSettings(audioSection); }
+
+    void setSetupShareOption(String option, boolean checked) {
+        (option.equals("calls") ? calls : sms).setChecked(checked);
+        updateSettings();
+    }
+
+    void openSetupSetting(String action, boolean appSpecific) {
+        var intent = new Intent(action);
+        if (appSpecific) intent.setData(android.net.Uri.fromParts("package", getPackageName(), null));
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException error) {
+            setup.setStatus("This setting is unavailable on this Android phone.");
+        }
+    }
+
+    void requestSetupPermissions() {
+        updateSettings();
+        var permissions = relayPermissions();
+        if (permissions.isEmpty()) setup.show(BridgeSetup.Step.BATTERY);
+        else requestPermissions(permissions.toArray(new String[0]), SETUP_ACCESS);
+    }
+
+    void startSetupRelay() {
+        if (RelayService.isRunning()) {
+            setup.show(BridgeSetup.Step.PAIR);
+        } else if (!hasNearbyAccess()) {
+            setup.show(BridgeSetup.Step.ACCESS);
+            setup.setStatus("Allow Nearby devices to pair your iPhone.");
+        } else {
+            var manager = getSystemService(android.bluetooth.BluetoothManager.class);
+            var adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null) {
+                setup.setStatus("Bluetooth is unavailable on this phone.");
+            } else if (adapter.isEnabled()) {
+                startRelay();
+            } else {
+                try {
+                    startActivityForResult(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE), SETUP_BLUETOOTH);
+                } catch (android.content.ActivityNotFoundException error) {
+                    setup.setStatus("Turn on Bluetooth in Android Settings, then try again.");
+                }
+            }
+        }
+    }
+
+    private boolean hasNearbyAccess() {
+        return checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void resetPairing() {
@@ -474,6 +533,12 @@ public final class MainActivity extends Activity {
 
     private void applyRelaySettings() {
         updateSettings();
+        var permissions = relayPermissions();
+        if (permissions.isEmpty()) startRelay();
+        else requestPermissions(permissions.toArray(new String[0]), ACCESS);
+    }
+
+    private ArrayList<String> relayPermissions() {
         var permissions = new ArrayList<String>();
         require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
         require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
@@ -489,8 +554,7 @@ public final class MainActivity extends Activity {
         if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
         if (callHistory.isChecked() || callerID.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
         if (smsHistory.isChecked()) require(permissions, Manifest.permission.READ_SMS);
-        if (permissions.isEmpty()) startRelay();
-        else requestPermissions(permissions.toArray(new String[0]), ACCESS);
+        return permissions;
     }
 
     private void haltRelay() {
@@ -545,11 +609,10 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    private void showPairingQR() {
+    LinearLayout pairingCodeContent() {
         String key = RelayState.pairingCode(this);
         var content = ui.column();
         content.setGravity(Gravity.CENTER_HORIZONTAL);
-        content.setPadding(dp(24), dp(8), dp(24), dp(12));
         var instruction = ui.body("Open Bridge on your iPhone, then scan this code or enter the pairing key.");
         instruction.setGravity(Gravity.CENTER);
         ui.add(content, instruction, 0);
@@ -567,9 +630,9 @@ public final class MainActivity extends Activity {
             image.setContentDescription("Bridge pairing QR code");
             image.setImageBitmap(android.graphics.Bitmap.createBitmap(pixels, side, side, android.graphics.Bitmap.Config.ARGB_8888));
             image.setAdjustViewBounds(true);
-            var imageLayout = new LinearLayout.LayoutParams(-1, -2);
+            var imageLayout = new LinearLayout.LayoutParams(dp(190), dp(190));
             imageLayout.topMargin = dp(14);
-            image.setMaxHeight(dp(205));
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             content.addView(image, imageLayout);
         } catch (com.google.zxing.WriterException error) {
             instruction.setText("Enter this pairing key in Bridge on your iPhone.");
@@ -582,6 +645,12 @@ public final class MainActivity extends Activity {
         code.setPadding(dp(12), dp(14), dp(12), dp(14));
         code.setBackground(ui.shape(ui.brandTint, 14));
         ui.add(content, code, 14);
+        return content;
+    }
+
+    private void showPairingQR() {
+        var content = pairingCodeContent();
+        content.setPadding(dp(22), dp(8), dp(22), dp(12));
         boolean running = RelayService.isRunning();
         if (!running) {
             var waiting = ui.body("Start the relay so your iPhone can find this phone.");
@@ -614,6 +683,10 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == FILE && result == RESULT_OK && data != null) RelayService.offerFile(data.getData());
+        if (request == SETUP_BLUETOOTH && setup.isVisibleStep(BridgeSetup.Step.BLUETOOTH)) {
+            if (result == RESULT_OK) startRelay();
+            else setup.setStatus("Turn on Bluetooth to continue.");
+        }
         if (request == PHONE_ROLE && result == RESULT_OK) {
             answer.setChecked(true);
             showStatus("Bridge is the default Phone app. Tap Start or update relay to enable remote controls.");
@@ -623,6 +696,10 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == ACCESS) startRelay();
+        if (request == SETUP_ACCESS && setup.isVisibleStep(BridgeSetup.Step.ACCESS)) {
+            if (hasNearbyAccess()) setup.show(BridgeSetup.Step.BATTERY);
+            else setup.setStatus("Allow Nearby devices to continue. You can also enable it from App permissions.");
+        }
         if (request == HOTSPOT && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
             RelayService.setHotspot(true);
         }
@@ -639,8 +716,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startRelay() {
-        if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
-                || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasNearbyAccess()) {
             showStatus("Nearby devices permission is required.");
             return;
         }
@@ -689,6 +765,7 @@ public final class MainActivity extends Activity {
     private void showStatus(String message) {
         status.setText(message);
         relayStatus.setText(message);
+        if (setup.isVisibleStep(BridgeSetup.Step.BLUETOOTH)) setup.setStatus(message);
         status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
         relayStatus.setVisibility(status.getVisibility());
         updateDashboard();
@@ -720,6 +797,7 @@ public final class MainActivity extends Activity {
         boolean audioReady = preferences.getBoolean("rootAudio", false) || RelayService.wirelessAudioReady();
         setTextIfChanged(audioTile, running ? (audioReady ? "Ready to try" : "Set up") : "Stopped");
         setTextIfChanged(filesTile, featureState(running, preferences.getBoolean("files", false)));
+        setup.refresh();
     }
 
     private void setTextIfChanged(TextView label, String value) {
