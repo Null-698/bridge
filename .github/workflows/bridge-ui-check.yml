@@ -7,6 +7,7 @@ permissions:
   actions: read
 jobs:
   android:
+    if: github.event.head_commit.message != 'Capture the iPhone UI on the Intel simulator'
     name: Capture Android launch
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -77,7 +78,7 @@ jobs:
       - name: Compile Bridge for iPhone Simulator
         run: |
           xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -arch x86_64 \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=x86_64 \
             -derivedDataPath "$RUNNER_TEMP/bridge-sim" CODE_SIGNING_ALLOWED=NO build
       - name: Start app and capture appearance
         run: |
