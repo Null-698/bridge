@@ -300,6 +300,7 @@ public final class RelayService extends Service {
         }
         if ("ack".equals(kind)) RelayState.acknowledge(this, message.getString("id"));
         if ("contacts".equals(kind)) sendContacts();
+        if ("history".equals(kind)) sendHistory();
         String callId = message.optString("callId");
         if ("audio_start".equals(kind)) startAudio(callId);
         if ("audio_stop".equals(kind) && callId.equals(activeCall)) stopAudio("iPhone audio ended.");
@@ -464,6 +465,28 @@ public final class RelayService extends Service {
     private void completeAnswer(String request, String status) {
         pendingAnswer = null;
         RelayState.result(this, request, status);
+    }
+
+    private void sendHistory() throws JSONException {
+        if (!History.canRead(this, "callHistory", Manifest.permission.READ_CALL_LOG)
+                && !History.canRead(this, "smsHistory", Manifest.permission.READ_SMS)) {
+            send("notice", new JSONObject().put("body", "Enable history and allow access in Bridge on Android."));
+            return;
+        }
+        JSONArray rows;
+        try {
+            rows = History.recent(this);
+        } catch (RuntimeException error) {
+            send("notice", new JSONObject().put("body", "Android could not read its call or SMS history."));
+            return;
+        }
+        if (outgoing.size() + rows.length() + 2 >= 420) {
+            send("notice", new JSONObject().put("body", "The relay is busy. Try history sync again."));
+            return;
+        }
+        send("history_start", new JSONObject());
+        for (int i = 0; i < rows.length(); i++) send("history_row", rows.getJSONObject(i));
+        send("history_end", new JSONObject());
     }
 
     private void sendContacts() throws JSONException {

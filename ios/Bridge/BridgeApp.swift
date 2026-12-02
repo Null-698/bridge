@@ -1,11 +1,25 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let notifications = UNUserNotificationCenter.current()
+        notifications.delegate = self
+        let answer = UNNotificationAction(identifier: "bridge-answer", title: "Answer on Android",
+                                          options: [.foreground, .authenticationRequired])
+        notifications.setNotificationCategories([
+            UNNotificationCategory(identifier: "bridge-call", actions: [answer], intentIdentifiers: [])
+        ])
         Relay.shared.start()
         return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.actionIdentifier == "bridge-answer" {
+            await Relay.shared.answerNotification(callID: response.notification.request.identifier)
+        }
     }
 }
 
@@ -35,13 +49,21 @@ struct BridgeView: View {
                 actionsSection
                 Section("Contacts") {
                     Button("Sync Android contacts", systemImage: "arrow.trianglehead.clockwise.rotate.90") { relay.syncContacts() }
-                        .disabled(!relay.connected || relay.syncing)
+                        .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
                     if relay.syncing { ProgressView("Syncing…") }
                     ForEach(relay.store.contacts) { contact in
                         VStack(alignment: .leading) {
                             Text(contact.name.isEmpty ? contact.number : contact.name)
                             if !contact.name.isEmpty { Text(contact.number).font(.subheadline).foregroundStyle(.secondary) }
                         }
+                    }
+                }
+                Section("Android history") {
+                    Button("Sync recent calls and SMS", systemImage: "arrow.clockwise", action: relay.syncHistory)
+                        .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
+                    if relay.syncingHistory { ProgressView("Syncing history…") }
+                    if let history = relay.store.history {
+                        NavigationLink("Browse history") { HistoryView(history: history) }
                     }
                 }
                 Section("Calls and messages") {
@@ -85,6 +107,14 @@ struct BridgeView: View {
                             Task { await relay.startCallAudio() }
                         }
                     }
+                }
+                if relay.audioRunning {
+                    Button(relay.microphoneMuted ? "Unmute iPhone" : "Mute iPhone",
+                           systemImage: relay.microphoneMuted ? "mic.slash.fill" : "mic",
+                           action: relay.toggleMicrophone)
+                    Button(relay.speakerEnabled ? "Turn speaker off" : "Use speaker",
+                           systemImage: relay.speakerEnabled ? "speaker.wave.3.fill" : "speaker.wave.2",
+                           action: relay.toggleSpeaker)
                 }
                 if relay.canAnswer {
                     Button("End call on Android", systemImage: "phone.down.fill", role: .destructive, action: relay.endCall)
@@ -209,6 +239,37 @@ private struct SMSComposer: View {
                 Text("Enter a phone number and a message up to 900 characters, and check the Android connection.")
             }
         }
+    }
+}
+
+private struct HistoryView: View {
+    let history: [HistoryItem]
+    @State private var query = ""
+
+    var body: some View {
+        List {
+            ForEach(filtered) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name.isEmpty ? (item.number.isEmpty ? "Unknown number" : item.number) : item.name)
+                        .font(.headline)
+                    Text(item.type + (item.duration.map { $0 > 0 ? " · \($0) s" : "" } ?? ""))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if !item.body.isEmpty { Text(item.body) }
+                    Text(item.date, format: .dateTime.month().day().hour().minute())
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Android history")
+        .searchable(text: $query, prompt: "Name, number, or message")
+    }
+
+    private var filtered: [HistoryItem] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return history }
+        return history.filter { [$0.name, $0.number, $0.body, $0.type].contains { $0.localizedCaseInsensitiveContains(text) } }
     }
 }
 

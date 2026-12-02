@@ -25,6 +25,8 @@ struct Packet: Codable {
     var audioKey: String?
     var audioRunning: Bool?
     var audioEnded: Bool?
+    var historyType: String?
+    var duration: Int?
 }
 
 enum WireError: Error {

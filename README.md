@@ -24,7 +24,13 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone and Local Network access on iPhone and grant the root request on Android when prompted.
 4. Verify both directions of audio with the other caller. Use **Use Android audio** or disconnect Bridge to end the local audio session without ending the call.
 
-Bridge starts the bundled root helper only for an explicitly selected active call. The root helper handles PCM through private process pipes; the normal app sends authenticated, encrypted UDP packets over the LAN. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. This path needs on-device testing.
+Bridge starts the bundled root helper only for an explicitly selected active call. The root helper handles PCM through private process pipes; the normal app sends authenticated, encrypted UDP packets over the LAN. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. This path needs on-device testing.
+
+## Android history
+
+Enable call history, SMS history, or both on Android. In Bridge on iPhone, tap **Sync recent calls and SMS** to copy up to 80 entries of each enabled type. Use **Browse history** to search by name, number, or message. Android must grant access to the corresponding systems. A new snapshot replaces the previous one, and removing the pairing clears the saved iPhone history.
+
+Incoming-call notifications can offer **Answer on Android** when you enable call control. iPhone routes the selected action to the matching ringing call after reconnecting and unlocking as needed.
 
 Android keeps up to 80 undelivered events. It removes an event from that queue after the iPhone saves and acknowledges it. The iPhone keeps up to 200 events in an app-private, device-protected file and uses the Keychain for the pairing key.
 

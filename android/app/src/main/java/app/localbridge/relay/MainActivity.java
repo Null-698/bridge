@@ -27,6 +27,8 @@ public final class MainActivity extends Activity {
     private Switch sendSms;
     private Switch dial;
     private Switch rootAudio;
+    private Switch callHistory;
+    private Switch smsHistory;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -59,6 +61,8 @@ public final class MainActivity extends Activity {
         calls = toggle(page, "Incoming call alerts", "calls", true);
         sms = toggle(page, "Incoming SMS", "sms", false);
         contacts = toggle(page, "Contacts when requested", "contacts", false);
+        callHistory = toggle(page, "Call history when requested", "callHistory", false);
+        smsHistory = toggle(page, "SMS history when requested", "smsHistory", false);
         page.addView(text("Allow actions from your paired iPhone", 21));
         answer = toggle(page, "Answer and end calls on Android", "answer", false);
         dial = toggle(page, "Place voice calls from this Android phone", "dial", false);
@@ -88,6 +92,8 @@ public final class MainActivity extends Activity {
             if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
             if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
             if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
+            if (callHistory.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
+            if (smsHistory.isChecked()) require(permissions, Manifest.permission.READ_SMS);
             if (permissions.isEmpty()) startRelay();
             else requestPermissions(permissions.toArray(new String[0]), ACCESS);
         });
@@ -121,7 +127,8 @@ public final class MainActivity extends Activity {
         RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
                 .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
-                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked()).commit();
+                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked())
+                .putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
     }
 
     private void startRelay() {

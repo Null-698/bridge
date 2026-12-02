@@ -20,6 +20,7 @@ final class Relay: NSObject {
     private(set) var pickerReady = false
     private(set) var connected = false
     private(set) var syncing = false
+    private(set) var syncingHistory = false
     private(set) var paired = false
     private(set) var canAnswer = false
     private(set) var canSendSMS = false
@@ -29,6 +30,8 @@ final class Relay: NSObject {
     private(set) var audioStatus: String?
     private(set) var audioRunning = false
     private(set) var audioRequested = false
+    private(set) var microphoneMuted = false
+    private(set) var speakerEnabled = false
     private(set) var ringingCall: String?
     private(set) var pendingAnswer: String?
     private(set) var pendingSMS: String?
@@ -48,6 +51,7 @@ final class Relay: NSObject {
     @ObservationIgnored private var writes: [Data] = []
     @ObservationIgnored private var writing = false
     @ObservationIgnored private var pendingContacts: [Contact]?
+    @ObservationIgnored private var pendingHistory: [HistoryItem]?
     @ObservationIgnored private var syncDeadline: Task<Void, Never>?
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var suspendedForError = false
@@ -185,6 +189,17 @@ final class Relay: NSObject {
         }
     }
 
+    func answerNotification(callID: String) async {
+        for _ in 0..<15 {
+            if connected, ringingCall == callID {
+                answerCall()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        callResult = "That Android call is no longer available to answer."
+    }
+
     func answerCall() {
         guard connected, canAnswer, let ringingCall else { return }
         _ = callCommand("answer", callId: ringingCall, label: "Asking Android to answer…")
@@ -243,6 +258,22 @@ final class Relay: NSObject {
         }
     }
 
+    func toggleMicrophone() {
+        guard audioRunning, let audio else { return }
+        microphoneMuted.toggle()
+        audio.microphoneMuted = microphoneMuted
+    }
+
+    func toggleSpeaker() {
+        guard audioRunning, let audio else { return }
+        do {
+            try audio.setSpeaker(!speakerEnabled)
+            speakerEnabled.toggle()
+        } catch {
+            audioStatus = "Couldn’t change the iPhone audio route."
+        }
+    }
+
     func leaveCallAudio() {
         stopAudio("Use the Android phone for call audio.", tellAndroid: true)
     }
@@ -254,6 +285,8 @@ final class Relay: NSObject {
         audioCall = nil
         audioRequested = false
         audioRunning = false
+        microphoneMuted = false
+        speakerEnabled = false
         audioStatus = status
         if tellAndroid, connected, let call { send("audio_stop", callId: call) }
     }
@@ -293,7 +326,7 @@ final class Relay: NSObject {
     }
 
     func syncContacts() {
-        guard connected, !syncing else { return }
+        guard connected, !syncing, !syncingHistory else { return }
         syncing = true
         send("contacts")
         syncDeadline?.cancel()
@@ -303,6 +336,19 @@ final class Relay: NSObject {
             self.pendingContacts = nil
             self.syncing = false
             self.status = "Contact sync timed out. Try again with the phones nearby."
+        }
+    }
+
+    func syncHistory() {
+        guard connected, !syncing, !syncingHistory, send("history") else { return }
+        syncingHistory = true
+        syncDeadline?.cancel()
+        syncDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            guard !Task.isCancelled, let self, self.syncingHistory else { return }
+            self.pendingHistory = nil
+            self.syncingHistory = false
+            self.status = "History sync timed out. Try again with the phones nearby."
         }
     }
 
@@ -358,6 +404,7 @@ final class Relay: NSObject {
         stopAudio(audioRequested ? "Bluetooth disconnected. Use Android for calls." : nil, tellAndroid: false)
         ringingCall = nil
         syncing = false
+        syncingHistory = false
         writeCharacteristic = nil
         frame = InboundFrame()
         session = ""
@@ -365,6 +412,7 @@ final class Relay: NSObject {
         sendSequence = 0
         receiveSequence = 0
         pendingContacts = nil
+        pendingHistory = nil
         writes.removeAll()
         writing = false
         syncDeadline?.cancel()
@@ -432,10 +480,29 @@ final class Relay: NSObject {
             pendingContacts = nil
             syncing = false
             status = "Synced \(contacts.count) contact entries"
+        case "history_start":
+            if syncingHistory { pendingHistory = [] }
+        case "history_row":
+            if let id = packet.id, let kind = packet.historyType, let time = packet.time, pendingHistory != nil {
+                pendingHistory?.append(HistoryItem(id: id, type: kind, number: packet.number ?? "",
+                                                   name: packet.name ?? "", body: packet.body ?? "",
+                                                   date: Date(timeIntervalSince1970: time / 1000), duration: packet.duration))
+            }
+        case "history_end":
+            guard let history = pendingHistory else { return }
+            var next = store
+            next.history = history.sorted(by: { $0.date > $1.date })
+            try next.save()
+            store = next
+            pendingHistory = nil
+            syncingHistory = false
+            status = "Synced \(history.count) history entries"
         case "notice":
             if let text = packet.body { status = text }
             pendingContacts = nil
+            pendingHistory = nil
             syncing = false
+            syncingHistory = false
         default:
             break
         }
@@ -462,6 +529,9 @@ final class Relay: NSObject {
         content.title = event.kind == "call" ? "Android phone is ringing" : "New SMS on Android"
         content.body = "Open Bridge to view the update."
         content.sound = .default
+        if event.kind == "call", canAnswer {
+            content.categoryIdentifier = "bridge-call"
+        }
         let request = UNNotificationRequest(identifier: event.id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }

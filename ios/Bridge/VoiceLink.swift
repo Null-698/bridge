@@ -99,6 +99,7 @@ final class VoiceLink {
     private var closed = false
     private var sessionActive = false
     private var tapInstalled = false
+    var microphoneMuted = false
     private var queuedPlayback = 0
     private var created = Date()
     private var lastReceived = Date()
@@ -200,7 +201,10 @@ final class VoiceLink {
             if frames.isEmpty { return }
             Task { @MainActor in
                 guard let self, let peer = self.peer, !self.closed else { return }
-                for frame in frames { self.send(VoiceDatagrams.pcm, frame, over: peer) }
+                let silence = Data(repeating: 0, count: VoiceDatagrams.frameBytes)
+                for frame in frames {
+                    self.send(VoiceDatagrams.pcm, self.microphoneMuted ? silence : frame, over: peer)
+                }
             }
         }
         tapInstalled = true
@@ -231,6 +235,11 @@ final class VoiceLink {
     private func send(_ kind: UInt8, _ payload: Data = Data(), over connection: NWConnection) {
         guard let packet = try? wire.seal(kind, payload) else { return }
         connection.send(content: packet, completion: .idempotent)
+    }
+
+    func setSpeaker(_ enabled: Bool) throws {
+        guard sessionActive else { throw VoiceError.audioUnavailable }
+        try AVAudioSession.sharedInstance().overrideOutputAudioPort(enabled ? .speaker : .none)
     }
 
     private func fail(_ reason: String) {
