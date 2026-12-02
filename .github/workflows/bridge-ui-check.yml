@@ -82,12 +82,28 @@ jobs:
           "$adb" shell input keyevent KEYCODE_WAKEUP
           "$adb" shell wm dismiss-keyguard
           "$adb" install Bridge-Android.apk
+          "$adb" logcat -c
+          component=app.localbridge.relay/.MainActivity
+          assert_bridge_visible() {
+            for check in $(seq 1 16); do
+              activities=$("$adb" shell dumpsys activity activities)
+              if grep -E "(topResumedActivity|mResumedActivity).*app.localbridge.relay/.MainActivity" <<<"$activities"; then return; fi
+              sleep 1
+            done
+            "$adb" logcat -d -s AndroidRuntime
+            printf '%s\n' "$activities" | grep -E 'topResumedActivity|mResumedActivity' || true
+            echo "Bridge did not stay in the foreground."
+            return 1
+          }
           "$adb" shell cmd uimode night no
-          "$adb" shell am start -W -n app.localbridge.relay/.MainActivity
-          sleep 3
+          "$adb" shell am start -W -n "$component"
+          sleep 2
+          assert_bridge_visible
           "$adb" exec-out screencap -p > android-light.png
           "$adb" shell cmd uimode night yes
-          sleep 3
+          "$adb" shell am start -W -n "$component"
+          sleep 2
+          assert_bridge_visible
           "$adb" exec-out screencap -p > android-dark.png
       - uses: actions/upload-artifact@v4
         with:
