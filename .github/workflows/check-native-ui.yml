@@ -47,13 +47,14 @@ jobs:
           BRIDGE_SIM="$device"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$BRIDGE_SIM" -b
+          sleep 12
           xcrun simctl install "$BRIDGE_SIM" "$RUNNER_TEMP/bridge-sim/Build/Products/Debug-iphonesimulator/Bridge.app"
           bundle=app.localbridge.companion
           for tab in settings keypad; do
             for appearance in light dark; do
               xcrun simctl ui "$BRIDGE_SIM" appearance "$appearance"
               SIMCTL_CHILD_BRIDGE_UI_TAB="$tab" SIMCTL_CHILD_BRIDGE_UI_NUMBER="+12025550100" SIMCTL_CHILD_BRIDGE_UI_ROTATED="$([[ "$appearance" == dark ]] && printf 1 || printf 0)" xcrun simctl launch "$BRIDGE_SIM" "$bundle"
-              sleep 3
+              sleep 20
               xcrun simctl io "$BRIDGE_SIM" screenshot "$tab-$appearance.png"
               xcrun simctl terminate "$BRIDGE_SIM" "$bundle"
             done
