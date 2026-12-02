@@ -43,7 +43,7 @@ struct BridgeApp: App {
 
 struct BridgeView: View {
     private enum Tab: String, CaseIterable, Identifiable {
-        case calls, contacts, messages, settings
+        case calls, contacts, messages, settings, keypad
 
         var id: Self { self }
 
@@ -53,6 +53,7 @@ struct BridgeView: View {
             case .contacts: String(localized: "Contacts")
             case .messages: String(localized: "Messages")
             case .settings: String(localized: "Settings")
+            case .keypad: String(localized: "Keypad")
             }
         }
 
@@ -62,6 +63,7 @@ struct BridgeView: View {
             case .contacts: "person.crop.circle.fill"
             case .messages: "bubble.fill"
             case .settings: "gearshape.fill"
+            case .keypad: "circle.grid.3x3.fill"
             }
         }
     }
@@ -76,7 +78,6 @@ struct BridgeView: View {
     @State private var callScreen = false
     @State private var minimizedCall: String?
     @State private var callStarts: [String: Date] = [:]
-    @State private var keypadOpen = false
     @State private var keypadNumber = ""
     @State private var contactQuery = ""
     @State private var messageQuery = ""
@@ -87,30 +88,7 @@ struct BridgeView: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
-            ForEach(Tab.allCases) { item in
-                NavigationStack {
-                    tabRoot(item)
-                }
-                .toolbar(.hidden, for: .tabBar)
-                .tabItem { Label(item.title, systemImage: item.icon) }
-                .tag(item)
-            }
-        }
-        .accessibilityHidden(keypadOpen)
-        .allowsHitTesting(!keypadOpen)
-        .overlay {
-            if keypadOpen {
-                VStack(spacing: 0) {
-                    if focusedCall != nil && !callScreen { resumeCallBar }
-                    BridgeDialPad(relay: relay, number: $keypadNumber)
-                }
-                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [.top, .horizontal])
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomNavigation
-        }
+        tabs
         .tint(BridgePalette.accent)
         .sheet(item: $communicationSheet, onDismiss: showSystemRequest) { request in
             switch request.action {
@@ -168,92 +146,30 @@ struct BridgeView: View {
             .toolbar(item == .settings ? .visible : .hidden, for: .navigationBar)
     }
 
-    private var bottomNavigation: some View {
-        HStack(spacing: 10) {
-            if #available(iOS 26, *) {
-                tabBar
-                keypadButton.glassEffect(.regular.tint(keypadTint).interactive(), in: .circle)
-            } else {
-                tabBar.background(.regularMaterial, in: Capsule())
-                keypadButton
-                    .background {
-                        Circle()
-                            .fill(.regularMaterial)
-                            .overlay { Circle().fill(keypadTint ?? .clear) }
+    @ViewBuilder
+    private var tabs: some View {
+        if #available(iOS 26, *) {
+            TabView(selection: $tab) {
+                ForEach(Tab.allCases) { item in
+                    SwiftUI.Tab(item.title, systemImage: item.icon, value: item, role: item == .keypad ? .search : nil) {
+                        tabPage(item)
                     }
+                }
+            }
+        } else {
+            TabView(selection: $tab) {
+                ForEach(Tab.allCases) { item in
+                    tabPage(item)
+                        .tabItem { Label(item.title, systemImage: item.icon) }
+                        .tag(item)
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
     }
 
-    private var keypadTint: Color? {
-        keypadOpen ? BridgePalette.accent.opacity(0.18) : nil
-    }
-
-    private var tabBar: some View {
-        NativeTabBar(selection: Binding(
-            get: { keypadOpen ? nil : tab },
-            set: { selection in
-                guard let selection else { return }
-                tab = selection
-                keypadOpen = false
-            }
-        ))
-        .frame(maxWidth: .infinity)
-        .frame(height: 56)
-    }
-
-    private var keypadButton: some View {
-        Button("Open keypad", systemImage: "circle.grid.3x3.fill") { keypadOpen = true }
-            .labelStyle(.iconOnly)
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(BridgePalette.accent)
-            .frame(width: 56, height: 56)
-            .contentShape(Circle())
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(keypadOpen ? .isSelected : [])
-    }
-
-    private struct NativeTabBar: UIViewRepresentable {
-        @Binding var selection: Tab?
-
-        func makeCoordinator() -> Coordinator {
-            Coordinator(selection: $selection)
-        }
-
-        func makeUIView(context: Context) -> UITabBar {
-            let bar = UITabBar()
-            let appearance = UITabBarAppearance()
-            appearance.configureWithTransparentBackground()
-            bar.standardAppearance = appearance
-            bar.scrollEdgeAppearance = appearance
-            bar.itemPositioning = .fill
-            bar.tintColor = .systemBlue
-            bar.unselectedItemTintColor = .secondaryLabel
-            bar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            bar.items = Tab.allCases.enumerated().map { index, tab in
-                UITabBarItem(title: tab.title, image: UIImage(systemName: tab.icon), tag: index)
-            }
-            bar.delegate = context.coordinator
-            return bar
-        }
-
-        func updateUIView(_ bar: UITabBar, context: Context) {
-            context.coordinator.selection = $selection
-            bar.selectedItem = bar.items?.first { Tab.allCases[$0.tag] == selection }
-        }
-
-        final class Coordinator: NSObject, UITabBarDelegate {
-            var selection: Binding<Tab?>
-
-            init(selection: Binding<Tab?>) {
-                self.selection = selection
-            }
-
-            func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
-                selection.wrappedValue = Tab.allCases[item.tag]
-            }
+    private func tabPage(_ item: Tab) -> some View {
+        NavigationStack {
+            tabRoot(item)
         }
     }
 
@@ -268,6 +184,8 @@ struct BridgeView: View {
             MessagesView(relay: relay, query: $messageQuery) { compose("") }
         case .settings:
             BridgeSettingsView(relay: relay) { pairing = true }
+        case .keypad:
+            BridgeDialPad(relay: relay, number: $keypadNumber)
         }
     }
 
