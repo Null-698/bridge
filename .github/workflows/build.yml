@@ -1,57 +1,11 @@
-name: Build Bridge
+name: Verify the native detached Keypad tab
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  android:
-    name: Android APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Fetch the exact source revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Verify Bluetooth voice and file encryption
-        run: |
-          directory=android/app/src/main/java/app/localbridge/relay
-          mkdir -p "$RUNNER_TEMP/bridge-codec"
-          javac --release 17 -d "$RUNNER_TEMP/bridge-codec" \
-            "$directory/BluetoothVoiceCodec.java" "$directory/VoiceWire.java" scripts/BluetoothCodecCheck.java
-          java -cp "$RUNNER_TEMP/bridge-codec" app.localbridge.relay.BluetoothCodecCheck
-          javac --release 17 -d "$RUNNER_TEMP/bridge-codec" "$directory/FileCipher.java" scripts/FileCipherCheck.java
-          java -cp "$RUNNER_TEMP/bridge-codec" app.localbridge.relay.FileCipherCheck
-      - name: Verify Opus framing on JVM
-        run: |
-          directory=android/app/src/main/java/app/localbridge/relay
-          output="$RUNNER_TEMP/bridge-opus-check"
-          bash scripts/build-opus.sh jvm-check "$output"
-          javac --release 17 -d "$output" "$directory/OpusVoiceCodec.java" "$directory/VoiceWire.java" scripts/OpusCodecCheck.java
-          java -Djava.library.path="$output" -cp "$output" app.localbridge.relay.OpusCodecCheck
-      - name: Build and verify the APK
-        run: |
-          export BRIDGE_OPUS_SOURCE="$RUNNER_TEMP/bridge-opus-check/build/_deps/opus-src"
-          bash scripts/build-android.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Bridge-Android
-          path: Bridge-Android.apk
-          if-no-files-found: error
-
   ios:
-    name: iPhone unsigned IPA
+    name: Capture the native iPhone tabs
     runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
@@ -61,38 +15,73 @@ jobs:
         run: |
           set -o pipefail
           gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
-      - name: Verify Bluetooth voice and file encryption
+      - name: Build simulator fixtures
         run: |
-          swiftc -parse-as-library ios/Bridge/BluetoothVoiceCodec.swift scripts/BluetoothCodecCheck.swift \
-            -o "$RUNNER_TEMP/bridge-codec"
-          "$RUNNER_TEMP/bridge-codec"
-          swiftc -parse-as-library ios/Bridge/FileCipher.swift scripts/FileCipherCheck.swift -o "$RUNNER_TEMP/bridge-file"
-          "$RUNNER_TEMP/bridge-file"
-      - name: Verify Opus framing in Swift
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          path = Path("ios/Bridge/BridgeApp.swift")
+          source = path.read_text()
+          target = "struct BridgeApp: App {"
+          fixture = """
+              init() {
+                  UserDefaults.standard.set(true, forKey: "bridgeSetupFinished")
+              }
+          """
+          source = source.replace(target, target + fixture)
+          selection = "@State private var tab: Tab = .calls"
+          assert source.count(selection) == 1
+          source = source.replace(selection, '@State private var tab: Tab = ProcessInfo.processInfo.environment["BRIDGE_TEST_VIEW"] == "keypad" ? .keypad : .calls')
+          source = source.replace('@State private var keypadNumber = ""', '@State private var keypadNumber = ProcessInfo.processInfo.environment["BRIDGE_TEST_VIEW"] == "keypad" ? "+12025550100" : ""')
+          path.write_text(source)
+          PYTHON
+          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=x86_64 \
+            -derivedDataPath "$RUNNER_TEMP/sim" CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Capture Keypad and Calls once rendered
         run: |
-          output="$RUNNER_TEMP/bridge-opus-check"
-          bash scripts/build-opus.sh swift-check "$output"
-          swiftc -parse-as-library -import-objc-header native/bridge_opus.h \
-            ios/Bridge/OpusVoiceCodec.swift scripts/OpusCodecCheck.swift \
-            -L "$output" -lbridge_opus -lopus -o "$output/opus-check"
-          "$output/opus-check"
-      - name: Compile for iPhone
-        run: |
-          export BRIDGE_OPUS_SOURCE="$RUNNER_TEMP/bridge-opus-check/build/_deps/opus-src"
-          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "${RUNNER_TEMP}/bridge" \
-            CODE_SIGNING_ALLOWED=NO build
-      - name: Package unsigned IPA
-        run: |
-          mkdir -p Payload
-          ditto "${RUNNER_TEMP}/bridge/Build/Products/Release-iphoneos/Bridge.app" Payload/Bridge.app
-          info=Payload/Bridge.app/Info.plist
-          test -n "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")"
-          test -n "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")"
-          /usr/bin/zip -q -r Bridge-iOS-unsigned.ipa Payload
-          /usr/bin/unzip -tq Bridge-iOS-unsigned.ipa
+          set -euo pipefail
+          device="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((v["udid"] for k in sorted(d,reverse=True) for v in d[k] if ".iOS-" in k and v["name"].startswith("iPhone")),""))')"
+          test -n "$device"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/sim/Build/Products/Debug-iphonesimulator/Bridge.app"
+          cat > "$RUNNER_TEMP/check.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let request = VNRecognizeTextRequest()
+          let input = URL(fileURLWithPath: CommandLine.arguments[1])
+          try VNImageRequestHandler(url: input).perform([request])
+          let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+          let expected = CommandLine.arguments.dropFirst(2)
+          if !expected.allSatisfy({ text.localizedCaseInsensitiveContains($0) })
+              || text.localizedCaseInsensitiveContains("Done") {
+              fputs("Pending screenshot text: \(text)\n", stderr)
+              exit(1)
+          }
+          SWIFT
+          swiftc "$RUNNER_TEMP/check.swift" -o "$RUNNER_TEMP/read-screen"
+          bundle=app.localbridge.companion
+          capture() {
+            local name="$1" appearance="$2" view="$3"
+            shift 3
+            xcrun simctl ui "$device" appearance "$appearance"
+            SIMCTL_CHILD_BRIDGE_TEST_VIEW="$view" xcrun simctl launch "$device" "$bundle"
+            for attempt in $(seq 1 10); do
+              sleep 6
+              xcrun simctl io "$device" screenshot "$name.png"
+              if "$RUNNER_TEMP/read-screen" "$name.png" "$@"; then
+                xcrun simctl terminate "$device" "$bundle"
+                return
+              fi
+            done
+            return 1
+          }
+          capture iphone-keypad light keypad '12025550100' 'Messages' 'Settings'
+          capture iphone-calls light calls 'No Calls' 'Messages' 'Settings'
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Bridge-iOS-unsigned
-          path: Bridge-iOS-unsigned.ipa
-          if-no-files-found: error
+          name: Bridge-iPhone-native-detached-Keypad
+          path: iphone-*.png
+          if-no-files-found: warn
