@@ -42,6 +42,7 @@ final class RootCallAudio {
     private final BluetoothSender bluetooth;
     private final long started = SystemClock.elapsedRealtime();
     private volatile long last = started;
+    private volatile long establishedAt;
     private volatile boolean established;
     private final VoiceWire wire;
     private final OpusVoiceCodec opus;
@@ -56,10 +57,6 @@ final class RootCallAudio {
     private boolean allowRoot = true;
     private volatile PcmLink helper;
     private volatile boolean ready;
-
-    RootCallAudio(Context context, BluetoothSender bluetooth, Observer observer) throws IOException {
-        this(context, bluetooth, false, observer);
-    }
 
     RootCallAudio(Context context, BluetoothSender bluetooth, boolean preferOpus, Observer observer) throws IOException {
         this.observer = observer;
@@ -121,7 +118,7 @@ final class RootCallAudio {
             finish(usesBluetooth() ? "Bluetooth call audio timed out." : "The iPhone’s local audio link timed out.");
             return false;
         }
-        if (established && !ready && now - started > 20_000) {
+        if (established && !ready && now - establishedAt > 24_000) {
             finish("Android did not open both call audio directions. Check the selected helper.");
             return false;
         }
@@ -164,6 +161,7 @@ final class RootCallAudio {
             last = SystemClock.elapsedRealtime();
             if (!established) {
                 peer = source;
+                establishedAt = last;
                 established = true;
                 send(VoiceWire.HELLO, EMPTY);
                 new Thread(this::runHelper, "bridge-android-audio").start();
@@ -209,7 +207,7 @@ final class RootCallAudio {
                 finish(wirelessReady ? "Wireless debugging couldn’t open both cellular audio endpoints."
                         : "Connect the Wireless debugging helper from Bridge on Android.");
             }
-        } catch (IOException | GeneralSecurityException error) {
+        } catch (IOException | GeneralSecurityException | RuntimeException error) {
             finish(ready ? "Android stopped supplying cellular audio." : "Bridge couldn’t start the Android audio helper.");
         }
     }
@@ -228,7 +226,7 @@ final class RootCallAudio {
             };
             if (routeName == null) return false;
             ready = true;
-            observer.state(this, "Call audio connected via " + link.backend() + " · " + routeName, true, false);
+            observer.state(this, "Android call audio opened via " + link.backend() + " · " + routeName, true, false);
             new Thread(() -> writeMicrophone(link.output()), "bridge-audio-uplink").start();
             byte[] frame = new byte[RootAudioMain.FRAME];
             while (!closed.get() && input.readNBytes(frame, 0, frame.length) == frame.length) {

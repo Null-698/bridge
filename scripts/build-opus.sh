@@ -30,7 +30,7 @@ build() {
 
 case "$mode" in
     android)
-        ndk=${BRIDGE_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}}
+        ndk=${BRIDGE_NDK_ROOT:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}}}
         if [[ -z "$ndk" && -d "${ANDROID_HOME:-}/ndk" ]]; then
             ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
         fi

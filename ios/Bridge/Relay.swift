@@ -471,7 +471,7 @@ final class Relay: NSObject {
         }
         audioStatus = "Connecting call audio over \(transport.title)…"
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(30))
+            try? await Task.sleep(for: .seconds(40))
             guard let self, !self.audioRunning, self.audioAttempt == attempt else { return }
             self.stopAudio("Android didn’t start call audio. Check its selected audio method.", tellAndroid: true)
         }

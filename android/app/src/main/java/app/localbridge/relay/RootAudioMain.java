@@ -313,7 +313,9 @@ public final class RootAudioMain {
 
         void probe() throws IOException {
             if (downlink == null || uplink == null || downlink.getState() != AudioRecord.STATE_INITIALIZED
-                    || uplink.getState() != AudioTrack.STATE_INITIALIZED) {
+                    || uplink.getState() != AudioTrack.STATE_INITIALIZED
+                    || downlink.getSampleRate() != rate || uplink.getSampleRate() != rate
+                    || downlink.getChannelCount() != 1 || uplink.getChannelCount() != 1) {
                 throw new IOException("Cellular endpoint did not initialize");
             }
             if (target != null && !uplink.setPreferredDevice(target)) throw new IOException("No telephony output route");
@@ -358,8 +360,7 @@ public final class RootAudioMain {
         void write(short[] frame) throws IOException {
             int written = 0;
             while (written < frame.length) {
-                // Confirm the actual output port before each microphone frame. A fallback
-                // speaker or Bluetooth headset must never receive iPhone microphone audio.
+                // Stop supplying microphone samples if the audio policy reroutes this track.
                 if (!redirected || !routeMatches()) throw new IOException("Telephony output changed");
                 int count = uplink.write(frame, written, frame.length - written, AudioTrack.WRITE_BLOCKING);
                 if (count <= 0) throw new IOException("Cellular output stopped");
