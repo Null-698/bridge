@@ -38,16 +38,39 @@ jobs:
           set -euo pipefail
           if test -e /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
           manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          image='system-images;android-35;google_apis;x86_64'
+          image='system-images;android-33;default;x86_64'
           "$manager" --install emulator platform-tools "$image"
           printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n bridge-ui -k "$image" -d pixel_7
-          "$ANDROID_HOME/emulator/emulator" -avd bridge-ui -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator="$ANDROID_HOME/emulator/emulator"
           adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 180 "$adb" wait-for-device
-          for step in $(seq 1 90); do
+          acceleration="$("$emulator" -accel-check 2>&1 || true)"
+          printf '%s\n' "$acceleration"
+          mode=off
+          if printf '%s' "$acceleration" | grep -Eqi 'is installed and usable|accel:[[:space:]]*0'; then
+            mode=on
+          fi
+          "$adb" start-server
+          launch_emulator() {
+            "$emulator" -avd bridge-ui -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+              -feature -Vulkan -accel "$1" -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator-$1.log" 2>&1 &
+            emulator_pid=$!
+          }
+          launch_emulator "$mode"
+          if ! timeout 90 "$adb" wait-for-device; then
+            tail -45 "$RUNNER_TEMP/emulator-$mode.log"
+            kill "$emulator_pid" 2>/dev/null || true
+            wait "$emulator_pid" 2>/dev/null || true
+            if [[ "$mode" == off ]]; then exit 1; fi
+            mode=off
+            launch_emulator "$mode"
+            if ! timeout 120 "$adb" wait-for-device; then tail -50 "$RUNNER_TEMP/emulator-off.log"; exit 1; fi
+          fi
+          for step in $(seq 1 150); do
             if [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -50 "$RUNNER_TEMP/emulator-$mode.log"; exit 1; fi
             sleep 2
           done
+          test "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1
           "$adb" shell input keyevent KEYCODE_WAKEUP
           "$adb" shell wm dismiss-keyguard
           "$adb" install Bridge-Android.apk
@@ -64,7 +87,7 @@ jobs:
           path: android-*.png
           if-no-files-found: error
   ios:
-    if: github.event.head_commit.message != 'Capture Android UI with an isolated screenshot build'
+    if: github.event.head_commit.message == 'Capture the iPhone UI on the Intel simulator'
     name: Capture iPhone launch
     runs-on: macos-26-intel
     timeout-minutes: 18
