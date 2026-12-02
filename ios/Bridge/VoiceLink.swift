@@ -115,6 +115,7 @@ final class VoiceLink {
     private var tapInstalled = false
     var microphoneMuted = false
     private var queuedPlayback = 0
+    private var keypadFrames: [Data] = []
     private var created = Date()
     private var lastReceived = Date()
 
@@ -249,7 +250,10 @@ final class VoiceLink {
                 guard let self, !self.closed else { return }
                 let silence = Data(repeating: 0, count: VoiceDatagrams.frameBytes)
                 for frame in frames {
-                    self.send(VoiceDatagrams.pcm, self.microphoneMuted ? silence : frame)
+                    let samples = self.keypadFrames.isEmpty
+                        ? (self.microphoneMuted ? silence : frame)
+                        : self.keypadFrames.removeFirst()
+                    self.send(VoiceDatagrams.pcm, samples)
                 }
             }
         }
@@ -285,8 +289,28 @@ final class VoiceLink {
         else { (connection ?? peer)?.send(content: packet, completion: .idempotent) }
     }
 
+    func sendKeypadDigit(_ digit: Character) {
+        let digits = Array("123456789*0#")
+        guard playing, keypadFrames.count <= 14, let position = digits.firstIndex(of: digit) else { return }
+        let low: [Double] = [697, 770, 852, 941]
+        let high: [Double] = [1209, 1336, 1477]
+        for frame in 0..<5 {
+            var data = Data(capacity: VoiceDatagrams.frameBytes)
+            for i in 0..<320 {
+                let sample = frame * 320 + i
+                let time = Double(sample) / 16_000
+                let gain = min(1, Double(min(sample, 1599 - sample)) / 48)
+                let tone = sin(2 * .pi * low[position / 3] * time) + sin(2 * .pi * high[position % 3] * time)
+                var pcm = Int16(6_000 * gain * tone).littleEndian
+                withUnsafeBytes(of: &pcm) { data.append(contentsOf: $0) }
+            }
+            keypadFrames.append(data)
+        }
+        keypadFrames += Array(repeating: Data(repeating: 0, count: VoiceDatagrams.frameBytes), count: 3)
+    }
+
     func setSpeaker(_ enabled: Bool) throws {
-        guard sessionActive else { throw VoiceError.audioUnavailable }
+        guard sessionActive || (managedSession && playing) else { throw VoiceError.audioUnavailable }
         try AVAudioSession.sharedInstance().overrideOutputAudioPort(enabled ? .speaker : .none)
     }
 

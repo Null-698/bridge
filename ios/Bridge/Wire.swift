@@ -31,6 +31,7 @@ struct Packet: Codable {
     var historyType: String?
     var duration: Int?
     var callAlerts: Bool?
+    var callWaiting: Bool?
     var account: String?
     var subscription: Int?
     var canRing: Bool?
@@ -41,6 +42,11 @@ struct Packet: Codable {
     var callAccounts: [CallAccount]?
     var success: Bool?
     var delivery: Bool?
+    var canFiles: Bool?
+    var fileId: String?
+    var fileName: String?
+    var fileSize: Int?
+    var fileKey: String?
 }
 
 struct SIM: Codable, Identifiable {

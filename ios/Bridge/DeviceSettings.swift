@@ -84,24 +84,22 @@ struct BridgePrivacyGate: View {
     let relay: Relay
 
     var body: some View {
-        BridgeView(relay: relay)
-            .opacity(enabled && !unlocked ? 0 : 1)
-            .accessibilityHidden(enabled && !unlocked)
-            .overlay {
-                if enabled && !unlocked {
-                    VStack(spacing: 18) {
-                        Label("Bridge locked", systemImage: "lock")
-                        Button("Unlock") { Task { await unlock() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(authenticating || phase != .active)
-                        if failed { Text("Device authentication was unavailable.").font(.footnote) }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.background)
+        Group {
+            if enabled && !unlocked {
+                VStack(spacing: 18) {
+                    Label("Bridge locked", systemImage: "lock")
+                    Button("Unlock") { Task { await unlock() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(authenticating || phase != .active)
+                    if failed { Text("Device authentication was unavailable.").font(.footnote) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                BridgeView(relay: relay)
             }
+        }
             .onChange(of: phase) { _, phase in
-                if phase == .background {
+                if phase != .active && !authenticating {
                     unlocked = false
                 }
             }

@@ -122,7 +122,7 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if number.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) != nil {
+            if key.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) != nil {
                 VStack {
                     if !relay.sims.isEmpty { SIMPicker(sims: relay.sims, selection: $subscription) }
                     HStack {
@@ -130,7 +130,7 @@ struct ConversationView: View {
                             .lineLimit(1...4)
                             .textFieldStyle(.roundedBorder)
                         Button("Send", systemImage: "arrow.up.circle.fill") {
-                            if relay.sendSMS(to: number, body: draft, subscription: subscription) {
+                            if relay.sendSMS(to: key, body: draft, subscription: subscription) {
                                 draft = ""
                             } else {
                                 showError = true

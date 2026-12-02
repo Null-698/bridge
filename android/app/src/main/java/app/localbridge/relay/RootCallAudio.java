@@ -224,7 +224,7 @@ final class RootCallAudio {
                 + "' /system/bin --nice-name=bridge_call_audio " + RootAudioMain.class.getName();
     }
 
-    private static Set<String> localAddresses(Context context) throws IOException {
+    static Set<String> localAddresses(Context context) throws IOException {
         Set<String> result = new LinkedHashSet<>();
         var manager = context.getSystemService(ConnectivityManager.class);
         if (manager != null) {

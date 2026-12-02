@@ -36,6 +36,9 @@ final class Relay: NSObject {
     private(set) var microphoneMuted = false
     private(set) var speakerEnabled = false
     private(set) var ringingCall: String?
+    private(set) var incomingNumber: String?
+    private(set) var incomingName: String?
+    private(set) var callWaiting = false
     private(set) var pendingAnswer: String?
     private(set) var pendingSMS: String?
     private(set) var callResult: String?
@@ -45,6 +48,8 @@ final class Relay: NSObject {
     private(set) var battery: Int?
     private(set) var charging = false
     private(set) var canRing = false
+    private(set) var canFiles = false
+    @ObservationIgnored lazy var files = FileDesk(relay: self)
     private(set) var canUssd = false
     private(set) var deviceResult: String?
 
@@ -184,6 +189,7 @@ final class Relay: NSObject {
         if let device { central?.cancelPeripheralConnection(device) }
         device = nil
         resetLink()
+        files.forget()
         PairingKey.erase()
         wire = nil
         paired = false
@@ -265,7 +271,7 @@ final class Relay: NSObject {
     }
 
     func answerCall() {
-        guard connected, canAnswer, let ringingCall else { return }
+        guard connected, canAnswer, !callWaiting, let ringingCall else { return }
         if let id = systemCalls.incoming, id == UUID(uuidString: ringingCall) {
             systemCalls.requestAnswer(id)
             return
@@ -274,7 +280,7 @@ final class Relay: NSObject {
     }
 
     func endCall() {
-        guard connected, canAnswer, let call = ringingCall ?? activeCall else { return }
+        guard connected, canAnswer, !callWaiting, let call = ringingCall ?? activeCall else { return }
         if let id = systemCalls.incoming, id == UUID(uuidString: call) {
             systemCalls.requestEnd(id)
             return
@@ -345,6 +351,10 @@ final class Relay: NSObject {
             guard let self, !self.audioRunning, self.audioAttempt == attempt else { return }
             self.stopAudio("Android didn’t start call audio. Check the root prompt.", tellAndroid: true)
         }
+    }
+
+    func sendKeypadDigit(_ digit: Character) {
+        audio?.sendKeypadDigit(digit)
     }
 
     func toggleMicrophone() {
@@ -426,7 +436,16 @@ final class Relay: NSObject {
         device.writeValue(packet, for: voiceWriteCharacteristic, type: .withoutResponse)
     }
 
+    func quickReply(_ body: String) -> Bool {
+        guard !callWaiting, canAnswer, let ringingCall, let number = incomingNumber else { return false }
+        return sendSMS(to: number, body: body, declining: ringingCall)
+    }
+
     func sendSMS(to rawNumber: String, body: String, subscription: Int? = nil) -> Bool {
+        sendSMS(to: rawNumber, body: body, subscription: subscription, declining: nil)
+    }
+
+    private func sendSMS(to rawNumber: String, body: String, subscription: Int? = nil, declining call: String?) -> Bool {
         guard connected, canSendSMS, pendingSMS == nil else { return false }
         guard let number = Self.phoneNumber(rawNumber),
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf16.count <= 900 else {
@@ -437,7 +456,8 @@ final class Relay: NSObject {
         var next = store
         next.outgoingSMS = Array(([message] + (store.outgoingSMS ?? [])).prefix(300))
         guard saveStore(next) else { return false }
-        guard send("send_sms", body: body, number: number, request: request, subscription: subscription) else {
+        guard send(call == nil ? "send_sms" : "quick_reply", body: body, number: number, callId: call,
+                   request: request, subscription: subscription) else {
             updateSentSMS(request, status: "Couldn’t send")
             return false
         }
@@ -624,6 +644,8 @@ final class Relay: NSObject {
         callAccounts = []
         battery = nil
         charging = false
+        files.disconnect()
+        canFiles = false
         canRing = false
         canUssd = false
         canAnswer = false
@@ -633,6 +655,9 @@ final class Relay: NSObject {
         activeCall = nil
         stopAudio(audioRequested ? "Bluetooth disconnected. Use Android for calls." : nil, tellAndroid: false)
         ringingCall = nil
+        incomingNumber = nil
+        incomingName = nil
+        callWaiting = false
         syncing = false
         syncingHistory = false
         writeCharacteristic = nil
@@ -664,6 +689,7 @@ final class Relay: NSObject {
         receiveSequence = packet.seq
         if !connected {
             guard packet.kind == "ready", packet.challenge == challenge else { throw WireError.invalidFrame }
+            canFiles = packet.canFiles == true
             canAnswer = packet.canAnswer == true
             canSendSMS = packet.canSendSMS == true
             canDial = packet.canDial == true
@@ -677,6 +703,8 @@ final class Relay: NSObject {
             return
         }
         switch packet.kind {
+        case "file_offer", "file_open", "file_status":
+            files.handle(packet)
         case "sms", "call":
             try storeEvent(packet)
         case "device":
@@ -696,9 +724,12 @@ final class Relay: NSObject {
             }
         case "call_state":
             ringingCall = packet.callId
+            incomingNumber = packet.number
+            incomingName = packet.name
+            callWaiting = packet.callWaiting == true
             activeCall = packet.activeCall
             if audioRequested && audioCall != activeCall { stopAudio(nil, tellAndroid: false) }
-            let native = canAnswer && packet.callAlerts == true && UserDefaults.standard.bool(forKey: "nativeCalls")
+            let native = !callWaiting && canAnswer && packet.callAlerts == true && UserDefaults.standard.bool(forKey: "nativeCalls")
             let incoming = native && !nativeCallFailures.contains(ringingCall ?? "") ? ringingCall : nil
             systemCalls.update(ringing: incoming, active: activeCall, number: packet.number, name: packet.name)
             if ringingCall == nil { nativeCallFailures.removeAll() }
@@ -806,23 +837,28 @@ final class Relay: NSObject {
             content.body = String(event.body[range])
         }
         content.sound = .default
-        if event.kind == "call", canAnswer {
+        if event.kind == "call", canAnswer && !callWaiting {
             content.categoryIdentifier = "bridge-call"
         }
         let request = UNNotificationRequest(identifier: event.id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    func sendFile(_ kind: String, offer: FileOffer) -> Bool {
+        connected && canFiles && send(kind, file: offer)
+    }
+
     @discardableResult
     private func send(_ kind: String, id: String? = nil, body: String? = nil, number: String? = nil,
                       challenge: String? = nil, callId: String? = nil, request: String? = nil,
                       transport: VoiceTransport? = nil, audioID: String? = nil, account: String? = nil,
-                      subscription: Int? = nil) -> Bool {
+                      subscription: Int? = nil, file: FileOffer? = nil) -> Bool {
         guard let wire, let device, let writeCharacteristic else { return false }
         do {
             let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id,
                                 body: body, number: number, challenge: challenge, callId: callId, request: request,
-                                audioTransport: transport?.rawValue, audioID: audioID, account: account, subscription: subscription)
+                                audioTransport: transport?.rawValue, audioID: audioID, account: account, subscription: subscription,
+                                fileId: file?.id, fileName: file?.name, fileSize: file?.size)
             let data = try wire.seal(packet)
             let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
             writes += stride(from: 0, to: data.count, by: limit).map { offset in

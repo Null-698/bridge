@@ -18,6 +18,18 @@ import java.util.ArrayList;
 
 public final class MainActivity extends Activity {
     private static final int ACCESS = 1;
+    private static final int FILE = 2;
+    private TextView fileStatus;
+    private Button acceptFile;
+    private Switch files;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable updateFileStatus = new Runnable() {
+        @Override public void run() {
+            fileStatus.setText(RelayService.fileStatus());
+            acceptFile.setEnabled(RelayService.incomingFile() != null);
+            handler.postDelayed(this, 700);
+        }
+    };
     private TextView status;
     private TextView code;
     private Switch calls;
@@ -31,6 +43,7 @@ public final class MainActivity extends Activity {
     private Switch ussd;
     private Switch rootAudio;
     private Switch callHistory;
+    private Switch callerID;
     private Switch smsHistory;
 
     @Override protected void onCreate(Bundle state) {
@@ -59,11 +72,13 @@ public final class MainActivity extends Activity {
         code.setTextIsSelectable(true);
         if (android.os.Build.VERSION.SDK_INT >= 33) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         page.addView(code);
+        button(page, "Show pairing QR code", this::showPairingQR);
 
         page.addView(text("Allow your paired iPhone to receive", 21));
         calls = toggle(page, "Incoming call alerts", "calls", true);
         sms = toggle(page, "Incoming SMS", "sms", false);
         contacts = toggle(page, "Contacts when requested", "contacts", false);
+        callerID = toggle(page, "Caller ID for Android calls", "callerID", false);
         callHistory = toggle(page, "Call history when requested", "callHistory", false);
         smsHistory = toggle(page, "SMS history when requested", "smsHistory", false);
         deviceStatus = toggle(page, "Battery, carrier and signal", "deviceStatus", false);
@@ -83,6 +98,7 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Enable", null)
                     .show();
         });
+        files = toggle(page, "Transfer files over Wi-Fi", "files", false);
         sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
         button(page, "Start or update relay", () -> {
             updateSettings();
@@ -90,7 +106,7 @@ public final class MainActivity extends Activity {
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked()
+            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked() || callerID.isChecked()
                     || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
                 require(permissions, Manifest.permission.READ_PHONE_STATE);
             }
@@ -99,7 +115,7 @@ public final class MainActivity extends Activity {
             if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
             if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
             if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
-            if (callHistory.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
+            if (callHistory.isChecked() || callerID.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
             if (smsHistory.isChecked()) require(permissions, Manifest.permission.READ_SMS);
             if (permissions.isEmpty()) startRelay();
             else requestPermissions(permissions.toArray(new String[0]), ACCESS);
@@ -108,6 +124,19 @@ public final class MainActivity extends Activity {
             stopRelay();
             status.setText("Relay stopped");
         });
+        page.addView(text("Files", 22));
+        fileStatus = text("", 16);
+        page.addView(fileStatus);
+        button(page, "Send file to iPhone", () -> {
+            if (!RelayService.isRunning() || !FileRelay.enabled(this)) {
+                new AlertDialog.Builder(this).setMessage("Enable file transfers and start the relay first.").setPositiveButton("OK", null).show();
+                return;
+            }
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE), FILE);
+        });
+        acceptFile = button(page, "Accept incoming file", () -> RelayService.acceptFile(true));
+        button(page, "Cancel file transfer", () -> RelayService.acceptFile(false));
         button(page, "Reset pairing key", () -> new AlertDialog.Builder(this)
                 .setMessage("This disconnects the paired iPhone and clears pending alerts and messages.")
                 .setNegativeButton("Cancel", null)
@@ -119,10 +148,46 @@ public final class MainActivity extends Activity {
                 }).show());
     }
 
+    private void showPairingQR() {
+        try {
+            var writer = new com.google.zxing.qrcode.QRCodeWriter();
+            int side = 320;
+            var matrix = writer.encode("bridge-pair:" + RelayState.pairingCode(this),
+                    com.google.zxing.BarcodeFormat.QR_CODE, side, side);
+            int[] pixels = new int[side * side];
+            for (int row = 0; row < side; row++) {
+                for (int column = 0; column < side; column++) {
+                    pixels[row * side + column] = matrix.get(column, row) ? 0xff000000 : 0xffffffff;
+                }
+            }
+            var image = new android.widget.ImageView(this);
+            image.setContentDescription("Bridge pairing QR code");
+            image.setImageBitmap(android.graphics.Bitmap.createBitmap(pixels, side, side, android.graphics.Bitmap.Config.ARGB_8888));
+            image.setAdjustViewBounds(true);
+            var dialog = new AlertDialog.Builder(this).setTitle("Scan from Bridge on iPhone")
+                    .setView(image).setPositiveButton("Done", null).create();
+            if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+        } catch (com.google.zxing.WriterException error) {
+            status.setText("Couldn’t show the pairing QR code. Enter the pairing key on your iPhone.");
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        handler.post(updateFileStatus);
         var settings = RelayState.preferences(this);
         status.setText(RelayService.isRunning() ? "Relay running" : settings.getString("error", "Relay stopped"));
+    }
+
+    @Override protected void onPause() {
+        handler.removeCallbacks(updateFileStatus);
+        super.onPause();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == FILE && result == RESULT_OK && data != null) RelayService.offerFile(data.getData());
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -135,8 +200,8 @@ public final class MainActivity extends Activity {
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
                 .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
                 .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked())
-                .putBoolean("deviceStatus", deviceStatus.isChecked()).putBoolean("remoteRing", remoteRing.isChecked())
-                .putBoolean("ussd", ussd.isChecked()).putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
+                .putBoolean("files", files.isChecked()).putBoolean("deviceStatus", deviceStatus.isChecked()).putBoolean("remoteRing", remoteRing.isChecked())
+                .putBoolean("ussd", ussd.isChecked()).putBoolean("callerID", callerID.isChecked()).putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
     }
 
     private void startRelay() {
@@ -173,12 +238,13 @@ public final class MainActivity extends Activity {
         return toggle;
     }
 
-    private void button(LinearLayout layout, String label, Runnable action) {
+    private Button button(LinearLayout layout, String label, Runnable action) {
         var button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);
         button.setOnClickListener(view -> action.run());
         layout.addView(button, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        return button;
     }
 
     private TextView text(String label, int size) {

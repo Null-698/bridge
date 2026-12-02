@@ -1,4 +1,6 @@
+import AVFoundation
 import SwiftUI
+import VisionKit
 import UIKit
 import UserNotifications
 
@@ -41,6 +43,10 @@ struct BridgeView: View {
     @State private var confirmingForget = false
     @State private var composing = false
     @State private var dialing = false
+    @State private var scanning = false
+    @State private var keypad = false
+    @State private var quickReply = false
+    @State private var scannerUnavailable = false
     @AppStorage("callAudioTransport") private var callAudioTransport: VoiceTransport = .bluetooth
 
     var body: some View {
@@ -48,8 +54,9 @@ struct BridgeView: View {
             List {
                 pairingSection
                 actionsSection
-                NavigationLink("SMS conversations", systemImage: "message") { MessagesView(relay: relay) }
-                NavigationLink("Settings and device tools", systemImage: "gear") { DeviceSettings(relay: relay) }
+                NavigationLink { MessagesView(relay: relay) } label: { Label("SMS conversations", systemImage: "message") }
+                NavigationLink { DeviceSettings(relay: relay) } label: { Label("Settings and device tools", systemImage: "gear") }
+                NavigationLink { FileDeskView(desk: relay.files, enabled: relay.canFiles) } label: { Label("Files", systemImage: "folder") }
                 Section("Contacts") {
                     Button("Sync Android contacts", systemImage: "arrow.trianglehead.clockwise.rotate.90") { relay.syncContacts() }
                         .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
@@ -95,6 +102,39 @@ struct BridgeView: View {
             .sheet(isPresented: $dialing) {
                 DialSheet(relay: relay)
             }
+            .sheet(isPresented: $keypad) {
+                VStack(spacing: 20) {
+                    Text("Call keypad").font(.title2)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
+                        ForEach(Array("123456789*0#"), id: \.self) { digit in
+                            Button(String(digit)) { relay.sendKeypadDigit(digit) }
+                                .font(.largeTitle)
+                                .frame(maxWidth: .infinity, minHeight: 54)
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    Button("Done") { keypad = false }
+                }
+                .padding()
+                .presentationDetents([.medium])
+            }
+            .confirmationDialog("Decline and send SMS?", isPresented: $quickReply, titleVisibility: .visible) {
+                ForEach(["I can’t talk right now.", "I’ll call you back soon.", "Can you text me?"], id: \.self) { choice in
+                    Button(choice) { _ = relay.quickReply(choice) }
+                }
+            }
+            .sheet(isPresented: $scanning) {
+                PairingScanner { code in
+                    scanning = false
+                    key = code
+                }
+                .ignoresSafeArea()
+            }
+            .alert("QR scanner unavailable", isPresented: $scannerUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Allow camera access in iPhone Settings or enter the pairing key manually.")
+            }
             .confirmationDialog("Forget Android and clear this feed?", isPresented: $confirmingForget, titleVisibility: .visible) {
                 Button("Forget and clear", role: .destructive) { Task { await relay.forget() } }
             }
@@ -115,12 +155,19 @@ struct BridgeView: View {
     private var actionsSection: some View {
         Section("Phone actions") {
             if relay.ringingCall != nil {
-                Label("Android phone is ringing", systemImage: "phone.arrow.down.left")
-                if relay.canAnswer {
+                Label(relay.incomingName ?? relay.incomingNumber.flatMap { $0.isEmpty ? nil : $0 }
+                      ?? "Android phone is ringing", systemImage: "phone.arrow.down.left")
+                if relay.callWaiting {
+                    Text("Use Android to manage the waiting call.").font(.footnote)
+                } else if relay.canAnswer {
                     Button("Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
                         .disabled(relay.pendingAnswer != nil)
                     Button("Decline", systemImage: "phone.down", role: .destructive, action: relay.endCall)
                         .disabled(relay.pendingAnswer != nil)
+                    if let number = relay.incomingNumber, !number.isEmpty, relay.canSendSMS {
+                        Button("Decline with SMS", systemImage: "message") { quickReply = true }
+                            .disabled(relay.pendingSMS != nil || relay.pendingAnswer != nil)
+                    }
                 }
             }
             if relay.activeCall != nil {
@@ -140,6 +187,7 @@ struct BridgeView: View {
                     }
                 }
                 if relay.audioRunning {
+                    Button("Call keypad", systemImage: "circle.grid.3x3") { keypad = true }
                     Button(relay.microphoneMuted ? "Unmute iPhone" : "Mute iPhone",
                            systemImage: relay.microphoneMuted ? "mic.slash.fill" : "mic",
                            action: relay.toggleMicrophone)
@@ -147,7 +195,7 @@ struct BridgeView: View {
                            systemImage: relay.speakerEnabled ? "speaker.wave.3.fill" : "speaker.wave.2",
                            action: relay.toggleSpeaker)
                 }
-                if relay.canAnswer {
+                if relay.canAnswer && !relay.callWaiting {
                     Button("End call on Android", systemImage: "phone.down.fill", role: .destructive, action: relay.endCall)
                         .disabled(relay.pendingAnswer != nil)
                 }
@@ -186,6 +234,17 @@ struct BridgeView: View {
                 }
                 Button("Forget Android", role: .destructive) { confirmingForget = true }
             } else {
+                Button("Scan pairing QR code", systemImage: "qrcode.viewfinder") {
+                    Task {
+                        if DataScannerViewController.isSupported,
+                           await AVCaptureDevice.requestAccess(for: .video),
+                           DataScannerViewController.isAvailable {
+                            scanning = true
+                        } else {
+                            scannerUnavailable = true
+                        }
+                    }
+                }
                 Button("Choose Android accessory", systemImage: "iphone.radiowaves.left.and.right") {
                     Task {
                         await relay.pair(code: key)
@@ -305,8 +364,10 @@ private struct HistoryView: View {
                             Button("Call", systemImage: "phone") { _ = relay.dial(item.number) }
                                 .buttonStyle(.borderless)
                                 .disabled(!relay.canDial || relay.activeCall != nil || relay.ringingCall != nil)
-                            NavigationLink("Message", systemImage: "message") {
+                            NavigationLink {
                                 ConversationView(relay: relay, key: MessageThread.key(item.number), number: item.number)
+                            } label: {
+                                Label("Message", systemImage: "message")
                             }
                         }
                     }
@@ -344,6 +405,51 @@ private struct EventRow: View {
         } icon: {
             Image(systemName: event.kind == "call" ? "phone" : (event.kind == "command_result" ? "info.circle" : "message"))
                 .foregroundStyle(.tint)
+        }
+    }
+}
+
+
+private struct PairingScanner: UIViewControllerRepresentable {
+    let onCode: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                                qualityLevel: .balanced, recognizesMultipleItems: false,
+                                                isHighlightingEnabled: true)
+        scanner.delegate = context.coordinator
+        return scanner
+    }
+
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
+        if !scanner.isScanning && !context.coordinator.finished { try? scanner.startScanning() }
+    }
+
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        scanner.stopScanning()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onCode: (String) -> Void
+        var finished = false
+
+        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            guard !finished else { return }
+            for item in addedItems {
+                guard case let .barcode(barcode) = item, let value = barcode.payloadStringValue,
+                      value.hasPrefix("bridge-pair:") else { continue }
+                let key = String(value.dropFirst("bridge-pair:".count))
+                guard (try? Wire(code: key)) != nil else { continue }
+                finished = true
+                scanner.stopScanning()
+                onCode(key)
+                return
+            }
         }
     }
 }

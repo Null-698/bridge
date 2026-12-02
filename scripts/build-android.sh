@@ -17,6 +17,10 @@ download() {
 mkdir -p "$work/sdk" "$work/classes" "$work/dex" "$work/generated"
 download platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0
 download build-tools_r35_linux.zip bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88
+zxing="$work/zxing.jar"
+curl --fail --silent --show-error --location --retry 2 \
+    https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar -o "$zxing"
+printf '%s  %s\n' 71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13 "$zxing" | sha256sum --check --status
 platform=$(find "$work/sdk" -name android.jar -print -quit)
 tools=$(dirname "$(find "$work/sdk" -name aapt2 -print -quit)")
 app="$root/android/app/src/main"
@@ -29,9 +33,9 @@ sed 's/<manifest xmlns:/<manifest package="app.localbridge.relay" xmlns:/' \
     --java "$work/generated" -o "$work/unsigned.apk" "$work/resources.zip"
 
 mapfile -d '' sources < <(find "$app/java" "$work/generated" -name '*.java' -print0)
-javac --release 17 -encoding UTF-8 -cp "$platform" -d "$work/classes" "${sources[@]}"
+javac --release 17 -encoding UTF-8 -cp "$platform:$zxing" -d "$work/classes" "${sources[@]}"
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
-"$tools/d8" --min-api 33 --lib "$platform" --output "$work/dex" "${classes[@]}"
+"$tools/d8" --min-api 33 --lib "$platform" --output "$work/dex" "${classes[@]}" "$zxing"
 zip -q -j "$work/unsigned.apk" "$work/dex/classes.dex"
 "$tools/zipalign" -f -p 4 "$work/unsigned.apk" "$work/aligned.apk"
 
