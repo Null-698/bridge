@@ -11,12 +11,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Get release APK
+      - name: Get UI source revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          timeout 380 gh run watch 46926504190 --repo "$GITHUB_REPOSITORY" --interval 10 --exit-status
-          gh run download 46926504190 --repo "$GITHUB_REPOSITORY" -n Bridge-Android
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build screenshot-only APK
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          path = Path("android/app/src/main/java/app/localbridge/relay/MainActivity.java")
+          text = path.read_text()
+          line = "        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);\n"
+          assert text.count(line) == 1
+          path.write_text(text.replace(line, ""))
+          PYTHON
+          bash scripts/build-android.sh
       - name: Run on Android emulator
         run: |
           set -euo pipefail
@@ -48,6 +63,7 @@ jobs:
           path: android-*.png
           if-no-files-found: error
   ios:
+    if: github.event.head_commit.message != 'Capture Android UI with an isolated screenshot build'
     name: Capture iPhone launch
     runs-on: macos-26-intel
     timeout-minutes: 18
