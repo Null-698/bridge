@@ -28,7 +28,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 @main
 struct BridgeApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @Environment(\.colorScheme) private var colorScheme
     @State private var systemCommunication = SystemCommunication()
 
     var body: some Scene {
@@ -38,7 +37,6 @@ struct BridgeApp: App {
                 .onOpenURL(perform: systemCommunication.receive)
                 .onContinueUserActivity(SystemCommunication.startCall, perform: systemCommunication.receive)
                 .onContinueUserActivity(SystemCommunication.startAudioCall, perform: systemCommunication.receive)
-                .tint(BridgePalette.accent(colorScheme))
         }
     }
 }
@@ -63,7 +61,7 @@ struct BridgeView: View {
             switch self {
             case .calls: "phone.fill"
             case .contacts: "person.crop.circle.fill"
-            case .messages: "bubble.left.fill"
+            case .messages: "bubble.fill"
             case .settings: "gearshape.fill"
             case .keypad: "circle.grid.3x3.fill"
             }
@@ -105,6 +103,7 @@ struct BridgeView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
+        .tint(BridgePalette.accent(scheme))
         .sheet(item: $communicationSheet, onDismiss: showSystemRequest) { request in
             switch request.action {
             case .call:
@@ -513,6 +512,11 @@ private struct CallsTab: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                Rectangle().fill(BridgePalette.line(scheme))
+                    .frame(height: 0.65)
+                    .padding(.leading, 70)
+                    .padding(.trailing, 16)
+                    .accessibilityHidden(true)
                 List(entries) { entry in
                     callRow(entry)
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
