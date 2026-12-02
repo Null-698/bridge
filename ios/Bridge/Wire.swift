@@ -25,6 +25,9 @@ struct Packet: Codable {
     var audioKey: String?
     var audioRunning: Bool?
     var audioEnded: Bool?
+    var audioTransport: String?
+    var audioID: String?
+    var bluetoothAudio: Bool?
     var historyType: String?
     var duration: Int?
 }

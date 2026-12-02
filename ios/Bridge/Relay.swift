@@ -13,6 +13,9 @@ final class Relay: NSObject {
     private static let service = CBUUID(string: "FC8CBE53-DAE4-4DAE-A19A-5FE64D91C37E")
     private static let inboxUUID = CBUUID(string: "FC8CBE54-DAE4-4DAE-A19A-5FE64D91C37E")
     private static let events = CBUUID(string: "FC8CBE55-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let voiceWrite = CBUUID(string: "FC8CBE56-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let voiceEvents = CBUUID(string: "FC8CBE57-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let voicePacketSize = BluetoothVoiceCodec.frameBytes + 25
     private static let peerPreference = "approvedAndroid"
 
     private(set) var status = "Waiting for setup"
@@ -42,6 +45,9 @@ final class Relay: NSObject {
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var device: CBPeripheral?
     @ObservationIgnored private var writeCharacteristic: CBCharacteristic?
+    @ObservationIgnored private var voiceWriteCharacteristic: CBCharacteristic?
+    @ObservationIgnored private var voiceSubscribed = false
+    @ObservationIgnored private var androidBluetoothAudio = false
     @ObservationIgnored private var wire: Wire?
     @ObservationIgnored private var frame = InboundFrame()
     @ObservationIgnored private var session = ""
@@ -58,6 +64,8 @@ final class Relay: NSObject {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var audio: VoiceLink?
     @ObservationIgnored private var audioCall: String?
+    @ObservationIgnored private var audioTransport: VoiceTransport?
+    @ObservationIgnored private var audioAttempt: String?
 
     private var approvedID: UUID? {
         UserDefaults.standard.string(forKey: Self.peerPreference).flatMap(UUID.init(uuidString:))
@@ -236,24 +244,35 @@ final class Relay: NSObject {
         return number.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) == nil ? nil : number
     }
 
-    func startCallAudio() async {
+    func startCallAudio(transport: VoiceTransport) async {
         guard connected, canRootAudio, !audioRequested, let activeCall else { return }
+        if transport == .bluetooth {
+            guard androidBluetoothAudio, voiceSubscribed, voiceWriteCharacteristic != nil, let device,
+                  device.maximumWriteValueLength(for: .withoutResponse) >= Self.voicePacketSize else {
+                audioStatus = "Bluetooth audio needs both apps updated and a compatible link. Reconnect or choose Wi-Fi."
+                return
+            }
+        }
+        let attempt = UUID().uuidString
+        audioAttempt = attempt
+        audioTransport = transport
         audioRequested = true
         audioCall = activeCall
         audioStatus = "Getting the iPhone microphone ready…"
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let microphone = await AVAudioApplication.requestRecordPermission()
+        guard connected, audioAttempt == attempt, self.activeCall == activeCall else { return }
+        guard microphone else {
             stopAudio("Allow microphone access in iPhone Settings to use call audio.", tellAndroid: false)
             return
         }
-        guard connected, audioRequested, audioCall == activeCall, self.activeCall == activeCall else { return }
-        guard send("audio_start", callId: activeCall) else {
+        guard send("audio_start", callId: activeCall, transport: transport, audioID: attempt) else {
             stopAudio("Android disconnected before audio could start.", tellAndroid: false)
             return
         }
-        audioStatus = "Connecting call audio over Wi-Fi…"
+        audioStatus = "Connecting call audio over \(transport.title)…"
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
-            guard let self, self.audioRequested, !self.audioRunning, self.audioCall == activeCall else { return }
+            guard let self, !self.audioRunning, self.audioAttempt == attempt else { return }
             self.stopAudio("Android didn’t start call audio. Check the root prompt.", tellAndroid: true)
         }
     }
@@ -280,30 +299,55 @@ final class Relay: NSObject {
 
     private func stopAudio(_ status: String?, tellAndroid: Bool) {
         let call = audioCall
+        let attempt = audioAttempt
         audio?.stop()
         audio = nil
         audioCall = nil
+        audioTransport = nil
+        audioAttempt = nil
         audioRequested = false
         audioRunning = false
         microphoneMuted = false
         speakerEnabled = false
         audioStatus = status
-        if tellAndroid, connected, let call { send("audio_stop", callId: call) }
+        if tellAndroid, connected, let call { send("audio_stop", callId: call, audioID: attempt) }
     }
 
     private func openAudio(_ packet: Packet) {
         guard audioRequested, audio == nil, packet.activeCall == audioCall,
-              let hosts = packet.hosts, let port = packet.port,
+              matchesAudio(packet.audioID), let transport = audioTransport,
+              (packet.audioTransport ?? "wifi") == transport.rawValue,
               let encoded = packet.audioKey, let key = Data(base64Encoded: encoded) else { return }
         do {
-            let link = try VoiceLink(key: key) { [weak self] reason in
+            let link = try VoiceLink(key: key, transport: transport) { [weak self] reason in
                 self?.stopAudio(reason, tellAndroid: true)
             }
             audio = link
-            try link.start(hosts: hosts, port: port)
+            if transport == .bluetooth {
+                link.startBluetooth { [weak self] packet in
+                    self?.sendBluetoothVoice(packet)
+                }
+            } else if let hosts = packet.hosts, let port = packet.port {
+                try link.startWiFi(hosts: hosts, port: port)
+            } else {
+                stopAudio("The Android phone didn’t provide a Wi-Fi audio address.", tellAndroid: true)
+            }
         } catch {
-            stopAudio("The local call audio link could not start.", tellAndroid: true)
+            stopAudio("The call audio link could not start.", tellAndroid: true)
         }
+    }
+
+    private func matchesAudio(_ id: String?) -> Bool {
+        guard audioRequested else { return false }
+        if let id { return id == audioAttempt }
+        return !androidBluetoothAudio && audioTransport == .wifi
+    }
+
+    private func sendBluetoothVoice(_ packet: Data) {
+        guard connected, audioTransport == .bluetooth, voiceSubscribed, let device,
+              let voiceWriteCharacteristic, device.canSendWriteWithoutResponse,
+              packet.count <= device.maximumWriteValueLength(for: .withoutResponse) else { return }
+        device.writeValue(packet, for: voiceWriteCharacteristic, type: .withoutResponse)
     }
 
     func sendSMS(to rawNumber: String, body: String) -> Bool {
@@ -406,6 +450,9 @@ final class Relay: NSObject {
         syncing = false
         syncingHistory = false
         writeCharacteristic = nil
+        voiceWriteCharacteristic = nil
+        voiceSubscribed = false
+        androidBluetoothAudio = false
         frame = InboundFrame()
         session = ""
         challenge = ""
@@ -435,6 +482,7 @@ final class Relay: NSObject {
             canSendSMS = packet.canSendSMS == true
             canDial = packet.canDial == true
             canRootAudio = packet.canRootAudio == true
+            androidBluetoothAudio = packet.bluetoothAudio == true
             connected = true
             status = "Connected to Android"
             return
@@ -449,6 +497,7 @@ final class Relay: NSObject {
         case "audio_offer":
             openAudio(packet)
         case "audio_state":
+            guard matchesAudio(packet.audioID) else { break }
             if packet.audioEnded == true {
                 if audioRequested { stopAudio(packet.body, tellAndroid: false) }
             } else if audioRequested {
@@ -538,11 +587,13 @@ final class Relay: NSObject {
 
     @discardableResult
     private func send(_ kind: String, id: String? = nil, body: String? = nil, number: String? = nil,
-                      challenge: String? = nil, callId: String? = nil, request: String? = nil) -> Bool {
+                      challenge: String? = nil, callId: String? = nil, request: String? = nil,
+                      transport: VoiceTransport? = nil, audioID: String? = nil) -> Bool {
         guard let wire, let device, let writeCharacteristic else { return false }
         do {
             let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id,
-                                body: body, number: number, challenge: challenge, callId: callId, request: request)
+                                body: body, number: number, challenge: challenge, callId: callId, request: request,
+                                audioTransport: transport?.rawValue, audioID: audioID)
             let data = try wire.seal(packet)
             let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
             writes += stride(from: 0, to: data.count, by: limit).map { offset in
@@ -628,7 +679,7 @@ extension Relay: CBPeripheralDelegate {
             stopLink("The approved accessory doesn’t offer the Bridge service.")
             return
         }
-        peripheral.discoverCharacteristics([Self.inboxUUID, Self.events], for: service)
+        peripheral.discoverCharacteristics([Self.inboxUUID, Self.events, Self.voiceWrite, Self.voiceEvents], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -639,17 +690,33 @@ extension Relay: CBPeripheralDelegate {
             return
         }
         writeCharacteristic = input
+        voiceWriteCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.voiceWrite })
         peripheral.setNotifyValue(true, for: output)
+        if let voiceOutput = service.characteristics?.first(where: { $0.uuid == Self.voiceEvents }) {
+            peripheral.setNotifyValue(true, for: voiceOutput)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral.identifier == approvedID, characteristic.uuid == Self.events else { return }
+        guard peripheral.identifier == approvedID else { return }
+        if characteristic.uuid == Self.voiceEvents {
+            voiceSubscribed = error == nil && characteristic.isNotifying
+            if !voiceSubscribed && audioTransport == .bluetooth {
+                stopAudio("Bluetooth audio stopped.", tellAndroid: true)
+            }
+            return
+        }
+        guard characteristic.uuid == Self.events else { return }
         if error != nil || !characteristic.isNotifying { stopLink("Couldn’t subscribe to Android updates.") }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral.identifier == approvedID, characteristic.uuid == Self.events,
-              let value = characteristic.value, let wire, error == nil else { return }
+        guard peripheral.identifier == approvedID, let value = characteristic.value, error == nil else { return }
+        if characteristic.uuid == Self.voiceEvents {
+            audio?.receiveBluetooth(value)
+            return
+        }
+        guard characteristic.uuid == Self.events, let wire else { return }
         do {
             if let packet = try frame.add(value) { try receive(wire.open(packet)) }
         } catch {

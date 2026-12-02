@@ -38,6 +38,8 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @SuppressLint("MissingPermission")
 public final class RelayService extends Service {
@@ -46,6 +48,9 @@ public final class RelayService extends Service {
     private static final UUID SERVICE = UUID.fromString("fc8cbe53-dae4-4dae-a19a-5fe64d91c37e");
     private static final UUID WRITE = UUID.fromString("fc8cbe54-dae4-4dae-a19a-5fe64d91c37e");
     private static final UUID EVENTS = UUID.fromString("fc8cbe55-dae4-4dae-a19a-5fe64d91c37e");
+    private static final UUID VOICE_WRITE = UUID.fromString("fc8cbe56-dae4-4dae-a19a-5fe64d91c37e");
+    private static final UUID VOICE_EVENTS = UUID.fromString("fc8cbe57-dae4-4dae-a19a-5fe64d91c37e");
+    private static final int VOICE_PACKET = VoiceWire.OVERHEAD + BluetoothVoiceCodec.FRAME_BYTES;
     private static final UUID CCC = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
     private static volatile RelayService instance;
@@ -54,6 +59,13 @@ public final class RelayService extends Service {
     private final HashSet<String> sent = new HashSet<>();
     private BluetoothGattServer server;
     private BluetoothGattCharacteristic eventCharacteristic;
+    private BluetoothGattCharacteristic voiceCharacteristic;
+    private record VoiceFrame(RootCallAudio session, byte[] value) {}
+    private final AtomicReference<VoiceFrame> latestVoice = new AtomicReference<>();
+    private final AtomicBoolean voiceWake = new AtomicBoolean();
+    private boolean voiceSubscribed;
+    private boolean voiceInFlight;
+    private int consecutiveVoice;
     private android.bluetooth.le.BluetoothLeAdvertiser advertiser;
     private BluetoothDevice peer;
     private Wire.Inbound inbound = new Wire.Inbound();
@@ -73,6 +85,7 @@ public final class RelayService extends Service {
     private String pendingAnswer;
     private String activeCall;
     private RootCallAudio callAudio;
+    private String audioAttempt;
     private boolean sendingAudio;
 
     static void flushPending() {
@@ -115,9 +128,16 @@ public final class RelayService extends Service {
             eventCharacteristic = new BluetoothGattCharacteristic(EVENTS, BluetoothGattCharacteristic.PROPERTY_INDICATE, 0);
             eventCharacteristic.addDescriptor(new BluetoothGattDescriptor(CCC,
                     BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
+            var voiceWrite = new BluetoothGattCharacteristic(VOICE_WRITE,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE, BluetoothGattCharacteristic.PERMISSION_WRITE);
+            voiceCharacteristic = new BluetoothGattCharacteristic(VOICE_EVENTS, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0);
+            voiceCharacteristic.addDescriptor(new BluetoothGattDescriptor(CCC,
+                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
             var service = new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
             service.addCharacteristic(write);
             service.addCharacteristic(eventCharacteristic);
+            service.addCharacteristic(voiceWrite);
+            service.addCharacteristic(voiceCharacteristic);
             if (!server.addService(service)) {
                 fail("Could not publish the Bluetooth service.");
                 return START_NOT_STICKY;
@@ -212,8 +232,11 @@ public final class RelayService extends Service {
             handler.post(() -> {
                 if (server == null) return;
                 boolean valid = CCC.equals(descriptor.getUuid()) && offset == 0;
-                var value = device.equals(peer) && subscribed
-                        ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
+                boolean voice = VOICE_EVENTS.equals(descriptor.getCharacteristic().getUuid());
+                byte[] value = BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
+                if (device.equals(peer) && (voice ? voiceSubscribed : subscribed)) {
+                    value = voice ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.ENABLE_INDICATION_VALUE;
+                }
                 server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, valid ? value : null);
             });
         }
@@ -222,11 +245,18 @@ public final class RelayService extends Service {
                                                        boolean prepared, boolean response, int offset, byte[] value) {
             handler.post(() -> {
                 if (server == null) return;
-                boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE);
+                boolean voice = VOICE_EVENTS.equals(descriptor.getCharacteristic().getUuid());
+                boolean enable = Arrays.equals(value, voice
+                        ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.ENABLE_INDICATION_VALUE);
                 boolean disable = Arrays.equals(value, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
                 boolean valid = device.equals(peer) && CCC.equals(descriptor.getUuid()) && !prepared && offset == 0 && (enable || disable);
                 if (response) server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
                 if (!valid) return;
+                if (voice) {
+                    voiceSubscribed = enable;
+                    if (!enable && callAudio != null && callAudio.usesBluetooth()) stopAudio("Bluetooth audio was unsubscribed.");
+                    return;
+                }
                 if (enable && !subscribed) {
                     subscribed = true;
                     session = UUID.randomUUID().toString();
@@ -241,6 +271,14 @@ public final class RelayService extends Service {
                                                            boolean prepared, boolean response, int offset, byte[] value) {
             handler.post(() -> {
                 if (server == null) return;
+                boolean voice = VOICE_WRITE.equals(characteristic.getUuid());
+                if (voice) {
+                    boolean validVoice = device.equals(peer) && authenticated && voiceSubscribed && !prepared && offset == 0
+                            && callAudio != null && callAudio.usesBluetooth() && value.length <= VOICE_PACKET;
+                    if (response) server.sendResponse(device, request, validVoice ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
+                    if (validVoice) callAudio.receiveBluetooth(value);
+                    return;
+                }
                 boolean valid = device.equals(peer) && subscribed && WRITE.equals(characteristic.getUuid()) && !prepared && offset == 0;
                 if (response) server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
                 if (!valid) return;
@@ -255,7 +293,13 @@ public final class RelayService extends Service {
 
         @Override public void onNotificationSent(BluetoothDevice device, int status) {
             handler.post(() -> {
-                if (!device.equals(peer) || chunkSize == 0 || outgoing.isEmpty()) return;
+                if (!device.equals(peer)) return;
+                if (voiceInFlight) {
+                    voiceInFlight = false;
+                    transmit();
+                    return;
+                }
+                if (chunkSize == 0 || outgoing.isEmpty()) return;
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     disconnect();
                     return;
@@ -293,7 +337,7 @@ public final class RelayService extends Service {
             handler.removeCallbacks(authTimeout);
             send("ready", new JSONObject().put("challenge", challenge)
                     .put("canAnswer", canAnswer()).put("canSendSMS", canSendSms())
-                    .put("canDial", canDial()).put("canRootAudio", wantsAudio()));
+                    .put("canDial", canDial()).put("canRootAudio", wantsAudio()).put("bluetoothAudio", true));
             publishCallState();
             flush();
             return;
@@ -302,8 +346,11 @@ public final class RelayService extends Service {
         if ("contacts".equals(kind)) sendContacts();
         if ("history".equals(kind)) sendHistory();
         String callId = message.optString("callId");
-        if ("audio_start".equals(kind)) startAudio(callId);
-        if ("audio_stop".equals(kind) && callId.equals(activeCall)) stopAudio("iPhone audio ended.");
+        String attempt = message.optString("audioID", null);
+        if ("audio_start".equals(kind)) startAudio(callId, message.optString("audioTransport", "wifi"), attempt);
+        if ("audio_stop".equals(kind) && callId.equals(activeCall) && java.util.Objects.equals(audioAttempt, attempt)) {
+            stopAudio("iPhone audio ended.");
+        }
         if ("answer".equals(kind) || "send_sms".equals(kind) || "dial".equals(kind) || "hangup".equals(kind)) {
             String request = message.getString("request");
             if (!request.matches("[0-9a-fA-F-]{36}")) return;
@@ -393,35 +440,52 @@ public final class RelayService extends Service {
         }
     }
 
-    private void startAudio(String callId) {
+    private void startAudio(String callId, String transport, String attempt) {
+        if (attempt != null && !attempt.matches("[0-9a-fA-F-]{36}")) return;
         if (!wantsAudio() || activeCall == null || !activeCall.equals(callId) || ringingCall != null) {
-            audioState("Enable root audio on Android and connect an active call first.", false, true);
+            audioState("Enable root audio on Android and connect an active call first.", false, true, attempt);
+            return;
+        }
+        if (!"bluetooth".equals(transport) && !"wifi".equals(transport)) {
+            audioState("This audio connection is unsupported.", false, true, attempt);
             return;
         }
         if (callAudio != null) return;
+        boolean bluetooth = "bluetooth".equals(transport);
+        if (bluetooth && (!voiceSubscribed || payloadSize < VOICE_PACKET)) {
+            audioState("The Bluetooth audio channel is unavailable on this link. Reconnect or choose Wi-Fi.", false, true, attempt);
+            return;
+        }
         try {
-            callAudio = new RootCallAudio(this, (session, status, running, ended) -> handler.post(() -> {
+            audioAttempt = attempt;
+            callAudio = new RootCallAudio(this, bluetooth ? this::queueVoice : null, (session, status, running, ended) -> handler.post(() -> {
                 if (callAudio != session) return;
-                if (ended) callAudio = null;
-                audioState(status, running, ended);
+                if (ended) {
+                    callAudio = null;
+                    audioAttempt = null;
+                }
+                audioState(status, running, ended, attempt);
             }));
-            send("audio_offer", callAudio.offer().put("activeCall", callId));
+            send("audio_offer", callAudio.offer().put("activeCall", callId).put("audioID", attempt));
             if (callAudio != null) callAudio.start();
         } catch (Exception error) {
-            if (callAudio != null) callAudio.finish("Couldn’t start local audio.");
+            if (callAudio != null) callAudio.finish("Couldn’t start call audio.");
             callAudio = null;
-            audioState("Connect both phones to the same Wi-Fi or Android hotspot.", false, true);
+            audioAttempt = null;
+            audioState(bluetooth ? "Couldn’t start Bluetooth audio."
+                    : "Connect both phones to the same Wi-Fi or Android hotspot.", false, true, attempt);
         }
     }
 
-    private void audioState(String status, boolean running, boolean ended) {
+    private void audioState(String status, boolean running, boolean ended, String attempt) {
         if (sendingAudio != running) {
             sendingAudio = running;
             getSystemService(NotificationManager.class).notify(1, notification());
         }
         if (!authenticated) return;
         try {
-            send("audio_state", new JSONObject().put("body", status).put("audioRunning", running).put("audioEnded", ended));
+            send("audio_state", new JSONObject().put("body", status).put("audioRunning", running)
+                    .put("audioEnded", ended).put("audioID", attempt));
         } catch (JSONException ignored) {
             // Audio state fields are generated locally.
         }
@@ -430,9 +494,11 @@ public final class RelayService extends Service {
     private void stopAudio(String status) {
         if (callAudio == null) return;
         var session = callAudio;
+        String attempt = audioAttempt;
         callAudio = null;
+        audioAttempt = null;
         session.finish(status);
-        audioState(status, false, true);
+        audioState(status, false, true, attempt);
     }
 
     @SuppressWarnings("deprecation")
@@ -545,8 +611,35 @@ public final class RelayService extends Service {
         }
     }
 
+    private void queueVoice(RootCallAudio session, byte[] packet) {
+        // Coalesce on the sending thread so a busy GATT link never accumulates stale audio.
+        var next = new VoiceFrame(session, packet);
+        latestVoice.accumulateAndGet(next, (pending, frame) -> {
+            if (pending != null && pending.session() == session && pending.value()[0] == VoiceWire.HELLO
+                    && frame.value()[0] == VoiceWire.PCM) return pending;
+            return frame;
+        });
+        if (voiceWake.compareAndSet(false, true)) handler.post(() -> {
+            voiceWake.set(false);
+            transmit();
+        });
+    }
+
     private void transmit() {
-        if (server == null || peer == null || chunkSize != 0 || outgoing.isEmpty()) return;
+        if (server == null || peer == null || chunkSize != 0 || voiceInFlight) return;
+        if (voiceSubscribed && (outgoing.isEmpty() || consecutiveVoice < 2)) {
+            var voice = latestVoice.getAndSet(null);
+            if (voice != null && callAudio == voice.session() && voice.value().length <= payloadSize) {
+                int status = server.notifyCharacteristicChanged(peer, voiceCharacteristic, false, voice.value());
+                if (status == BluetoothStatusCodes.SUCCESS) {
+                    voiceInFlight = true;
+                    consecutiveVoice = Math.min(2, consecutiveVoice + 1);
+                    return;
+                }
+            }
+        }
+        if (outgoing.isEmpty()) return;
+        consecutiveVoice = 0;
         byte[] packet = outgoing.peekFirst();
         int end = Math.min(packet.length, cursor + payloadSize);
         byte[] chunk = Arrays.copyOfRange(packet, cursor, end);
@@ -567,6 +660,10 @@ public final class RelayService extends Service {
         peer = null;
         session = null;
         subscribed = false;
+        voiceSubscribed = false;
+        voiceInFlight = false;
+        consecutiveVoice = 0;
+        latestVoice.set(null);
         outSequence = 0;
         inSequence = 0;
         payloadSize = 20;

@@ -1,6 +1,6 @@
 # Bridge
 
-Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair over Bluetooth LE, and optional two-way call audio uses encrypted local Wi-Fi. There is no account, license check, or relay server.
+Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair over Bluetooth LE. Two-way call audio uses encrypted Bluetooth by default, with local Wi-Fi available as an alternate. There is no account, license check, or relay server.
 
 ## Features
 
@@ -20,11 +20,11 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 ## Two-way call audio
 
 1. Install Bridge on an Android 13+ phone that already has a root manager. Enable **Route active call audio to iPhone using root** and start or update the relay.
-2. Connect both phones to the same local Wi-Fi network or join the Android phone’s hotspot from the iPhone.
-3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone and Local Network access on iPhone and grant the root request on Android when prompted.
+2. Keep **Bluetooth** selected for call audio. For the optional **Wi-Fi** mode, connect both phones to the same local network or the Android phone’s hotspot.
+3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone access on iPhone and grant the root request on Android. iPhone asks for Local Network access only when you choose Wi-Fi.
 4. Verify both directions of audio with the other caller. Use **Use Android audio** or disconnect Bridge to end the local audio session without ending the call.
 
-Bridge starts the bundled root helper only for an explicitly selected active call. The root helper handles PCM through private process pipes; the normal app sends authenticated, encrypted UDP packets over the LAN. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. This path needs on-device testing.
+Bridge starts the bundled root helper only for an explicitly selected active call. The root helper handles PCM through private process pipes; the normal app sends authenticated audio over dedicated Bluetooth GATT characteristics or encrypted UDP when Wi-Fi is selected. Bluetooth uses 20 ms IMA ADPCM voice frames and requires a negotiated GATT payload of at least 108 bytes. If that link is unavailable, Wi-Fi remains selectable. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. This path needs on-device testing.
 
 ## Android history
 

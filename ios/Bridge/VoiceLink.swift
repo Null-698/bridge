@@ -13,10 +13,14 @@ private final class VoiceDatagrams {
     static let pcm: UInt8 = 1
     static let bye: UInt8 = 2
     private let key: SymmetricKey
+    private let frameBytes: Int
     private var sent: UInt64 = 0
     private var received: UInt64 = 0
 
-    init(key: Data) { self.key = SymmetricKey(data: key) }
+    init(key: Data, frameBytes: Int) {
+        self.key = SymmetricKey(data: key)
+        self.frameBytes = frameBytes
+    }
 
     func seal(_ kind: UInt8, _ payload: Data = Data()) throws -> Data {
         sent += 1
@@ -28,7 +32,7 @@ private final class VoiceDatagrams {
     }
 
     func open(_ data: Data) throws -> (kind: UInt8, payload: Data)? {
-        guard data.count == 25 || data.count == 25 + Self.frameBytes else { return nil }
+        guard data.count == 25 || data.count == 25 + frameBytes else { return nil }
         let header = Data(data.prefix(9))
         let kind = header[0]
         guard kind <= Self.bye, (kind == Self.pcm) == (data.count > 25) else { return nil }
@@ -85,15 +89,24 @@ private final class MicrophoneEncoder {
     }
 }
 
+enum VoiceTransport: String, CaseIterable, Identifiable {
+    case bluetooth, wifi
+
+    var id: Self { self }
+    var title: String { self == .bluetooth ? "Bluetooth" : "Wi-Fi" }
+}
+
 @MainActor
 final class VoiceLink {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
     private let wire: VoiceDatagrams
+    private let transport: VoiceTransport
     private let onError: (String) -> Void
     private var candidates: [NWConnection] = []
     private var peer: NWConnection?
+    private var bluetoothSender: ((Data) -> Void)?
     private var heartbeat: Task<Void, Never>?
     private var playing = false
     private var closed = false
@@ -104,16 +117,17 @@ final class VoiceLink {
     private var created = Date()
     private var lastReceived = Date()
 
-    init(key: Data, onError: @escaping (String) -> Void) throws {
+    init(key: Data, transport: VoiceTransport, onError: @escaping (String) -> Void) throws {
         guard key.count == 16, let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else {
             throw VoiceError.malformed
         }
-        self.wire = VoiceDatagrams(key: key)
+        self.transport = transport
+        self.wire = VoiceDatagrams(key: key, frameBytes: transport == .bluetooth ? BluetoothVoiceCodec.frameBytes : VoiceDatagrams.frameBytes)
         self.format = format
         self.onError = onError
     }
 
-    func start(hosts: [String], port: UInt16) throws {
+    func startWiFi(hosts: [String], port: UInt16) throws {
         guard let port = NWEndpoint.Port(rawValue: port), port != .any else { throw VoiceError.malformed }
         let addresses = hosts.prefix(8).compactMap { IPv4Address($0) }
         guard !addresses.isEmpty else { throw VoiceError.malformed }
@@ -125,6 +139,17 @@ final class VoiceLink {
             connection.start(queue: .main)
             receive(connection)
         }
+        startHeartbeat()
+    }
+
+    func startBluetooth(sender: @escaping (Data) -> Void) {
+        bluetoothSender = sender
+        created = Date()
+        lastReceived = created
+        startHeartbeat()
+    }
+
+    private func startHeartbeat() {
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.ping() else { return }
@@ -135,16 +160,22 @@ final class VoiceLink {
 
     private func ping() -> Bool {
         guard !closed else { return false }
-        if peer == nil && Date().timeIntervalSince(created) > 12 {
-            fail("Connect both phones to the same Wi-Fi or hotspot, and allow Local Network access on iPhone.")
+        if !playing && Date().timeIntervalSince(created) > 12 {
+            fail(transport == .bluetooth
+                 ? "Bluetooth audio could not connect. Reconnect or choose Wi-Fi."
+                 : "Connect both phones to the same Wi-Fi or hotspot, and allow Local Network access on iPhone.")
             return false
         }
-        if peer != nil && Date().timeIntervalSince(lastReceived) > 6 {
+        if playing && Date().timeIntervalSince(lastReceived) > 6 {
             fail("The Android audio link timed out.")
             return false
         }
-        for connection in peer.map({ [$0] }) ?? candidates {
-            if case .ready = connection.state { send(VoiceDatagrams.hello, over: connection) }
+        if transport == .bluetooth {
+            send(VoiceDatagrams.hello)
+        } else {
+            for connection in peer.map({ [$0] }) ?? candidates {
+                if case .ready = connection.state { send(VoiceDatagrams.hello, over: connection) }
+            }
         }
         return true
     }
@@ -165,13 +196,21 @@ final class VoiceLink {
         }
     }
 
-    private func incoming(_ data: Data, from connection: NWConnection) {
+    func receiveBluetooth(_ data: Data) {
+        guard transport == .bluetooth, bluetoothSender != nil, !closed else { return }
+        incoming(data, from: nil)
+    }
+
+    private func incoming(_ data: Data, from connection: NWConnection?) {
         guard peer == nil || peer === connection else { return }
+        if !playing && data.first != VoiceDatagrams.hello { return }
         guard let packet = try? wire.open(data) else { return }
-        if peer == nil {
+        if !playing {
             guard packet.kind == VoiceDatagrams.hello else { return }
-            peer = connection
-            for candidate in candidates where candidate !== connection { candidate.cancel() }
+            if let connection {
+                peer = connection
+                for candidate in candidates where candidate !== connection { candidate.cancel() }
+            }
             do {
                 try startAudio()
             } catch {
@@ -180,7 +219,10 @@ final class VoiceLink {
             }
         }
         lastReceived = Date()
-        if packet.kind == VoiceDatagrams.pcm { play(packet.payload) }
+        if packet.kind == VoiceDatagrams.pcm {
+            let pcm = transport == .bluetooth ? BluetoothVoiceCodec.decode(packet.payload) : packet.payload
+            if let pcm { play(pcm) }
+        }
         if packet.kind == VoiceDatagrams.bye { fail("Android ended the audio link.") }
     }
 
@@ -200,10 +242,10 @@ final class VoiceLink {
             let frames = encoder.frames(from: buffer)
             if frames.isEmpty { return }
             Task { @MainActor in
-                guard let self, let peer = self.peer, !self.closed else { return }
+                guard let self, !self.closed else { return }
                 let silence = Data(repeating: 0, count: VoiceDatagrams.frameBytes)
                 for frame in frames {
-                    self.send(VoiceDatagrams.pcm, self.microphoneMuted ? silence : frame, over: peer)
+                    self.send(VoiceDatagrams.pcm, self.microphoneMuted ? silence : frame)
                 }
             }
         }
@@ -232,9 +274,11 @@ final class VoiceLink {
         }
     }
 
-    private func send(_ kind: UInt8, _ payload: Data = Data(), over connection: NWConnection) {
-        guard let packet = try? wire.seal(kind, payload) else { return }
-        connection.send(content: packet, completion: .idempotent)
+    private func send(_ kind: UInt8, _ payload: Data = Data(), over connection: NWConnection? = nil) {
+        let body = kind == VoiceDatagrams.pcm && transport == .bluetooth ? BluetoothVoiceCodec.encode(payload) : payload
+        guard let packet = try? wire.seal(kind, body) else { return }
+        if let bluetoothSender { bluetoothSender(packet) }
+        else { (connection ?? peer)?.send(content: packet, completion: .idempotent) }
     }
 
     func setSpeaker(_ enabled: Bool) throws {
@@ -252,7 +296,8 @@ final class VoiceLink {
         guard !closed else { return }
         closed = true
         heartbeat?.cancel()
-        if let peer { send(VoiceDatagrams.bye, over: peer) }
+        send(VoiceDatagrams.bye)
+        bluetoothSender = nil
         for connection in candidates { connection.cancel() }
         candidates.removeAll()
         peer = nil

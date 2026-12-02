@@ -27,12 +27,20 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class RootCallAudio {
+    interface BluetoothSender {
+        void send(RootCallAudio audio, byte[] packet);
+    }
+
     interface Observer {
         void state(RootCallAudio audio, String status, boolean running, boolean ended);
     }
 
     private static final byte[] EMPTY = new byte[0];
     private final DatagramSocket socket;
+    private final BluetoothSender bluetooth;
+    private final long started = SystemClock.elapsedRealtime();
+    private volatile long last = started;
+    private volatile boolean established;
     private final VoiceWire wire;
     private final byte[] key = new byte[16];
     private final Set<String> hosts;
@@ -44,42 +52,69 @@ final class RootCallAudio {
     private volatile java.lang.Process helper;
     private volatile boolean ready;
 
-    RootCallAudio(Context context, Observer observer) throws IOException {
+    RootCallAudio(Context context, BluetoothSender bluetooth, Observer observer) throws IOException {
         this.observer = observer;
         this.apk = context.getApplicationInfo().sourceDir;
-        hosts = localAddresses(context);
-        if (hosts.isEmpty()) throw new IOException("no local Wi-Fi address");
+        this.bluetooth = bluetooth;
         new SecureRandom().nextBytes(key);
-        wire = new VoiceWire(key);
-        socket = new DatagramSocket(new InetSocketAddress("0.0.0.0", 0));
-        socket.setSoTimeout(500);
+        wire = new VoiceWire(key, bluetooth == null ? RootAudioMain.FRAME : BluetoothVoiceCodec.FRAME_BYTES);
+        if (bluetooth == null) {
+            hosts = localAddresses(context);
+            if (hosts.isEmpty()) throw new IOException("no local Wi-Fi address");
+            socket = new DatagramSocket(new InetSocketAddress("0.0.0.0", 0));
+            socket.setSoTimeout(500);
+        } else {
+            hosts = Set.of();
+            socket = null;
+        }
+    }
+
+    boolean usesBluetooth() {
+        return bluetooth != null;
     }
 
     JSONObject offer() throws JSONException {
-        return new JSONObject().put("hosts", new JSONArray(hosts)).put("port", socket.getLocalPort())
+        var offer = new JSONObject().put("audioTransport", usesBluetooth() ? "bluetooth" : "wifi")
                 .put("audioKey", Base64.encodeToString(key, Base64.NO_WRAP));
+        if (socket != null) offer.put("hosts", new JSONArray(hosts)).put("port", socket.getLocalPort());
+        return offer;
     }
 
     void start() {
-        new Thread(this::receive, "bridge-audio-network").start();
+        if (usesBluetooth()) {
+            new Thread(this::watchBluetooth, "bridge-audio-bluetooth").start();
+        } else {
+            new Thread(this::receive, "bridge-audio-network").start();
+        }
+    }
+
+    private boolean healthy() {
+        if (closed.get()) return false;
+        long now = SystemClock.elapsedRealtime();
+        if ((!established && now - started > 12_000) || (established && now - last > 6_000)) {
+            finish(usesBluetooth() ? "Bluetooth call audio timed out." : "The iPhone’s local audio link timed out.");
+            return false;
+        }
+        if (established && !ready && now - started > 20_000) {
+            finish("The root helper did not start. Check Android’s root prompt.");
+            return false;
+        }
+        return true;
+    }
+
+    private void watchBluetooth() {
+        while (healthy()) SystemClock.sleep(400);
+    }
+
+    void receiveBluetooth(byte[] data) {
+        if (usesBluetooth() && !closed.get()) receivePacket(data, data.length, null);
     }
 
     private void receive() {
-        long started = SystemClock.elapsedRealtime();
-        long last = started;
         byte[] data = new byte[VoiceWire.OVERHEAD + RootAudioMain.FRAME + 1];
         var packet = new DatagramPacket(data, data.length);
         try {
-            while (!closed.get()) {
-                long now = SystemClock.elapsedRealtime();
-                if ((peer == null && now - started > 12_000) || (peer != null && now - last > 6_000)) {
-                    finish("The iPhone’s local audio link timed out.");
-                    return;
-                }
-                if (peer != null && !ready && now - started > 20_000) {
-                    finish("The root helper did not start. Check Android’s root prompt.");
-                    return;
-                }
+            while (healthy()) {
                 try {
                     packet.setLength(data.length);
                     socket.receive(packet);
@@ -87,30 +122,39 @@ final class RootCallAudio {
                     continue;
                 }
                 if (peer != null && !peer.equals(packet.getSocketAddress())) continue;
-                // Before a peer is chosen, only an authenticated audio handshake can advance the receive counter.
-                if (peer == null && (packet.getLength() != VoiceWire.OVERHEAD || data[0] != VoiceWire.HELLO)) continue;
-                VoiceWire.Packet message;
-                try {
-                    message = wire.open(data, packet.getLength());
-                } catch (GeneralSecurityException error) {
-                    continue;
-                }
-                if (message == null) continue;
-                last = SystemClock.elapsedRealtime();
-                if (peer == null) {
-                    peer = packet.getSocketAddress();
-                    send(VoiceWire.HELLO, EMPTY);
-                    new Thread(this::runHelper, "bridge-root-audio").start();
-                } else if (message.kind() == VoiceWire.HELLO) {
-                    send(VoiceWire.HELLO, EMPTY);
-                } else if (message.kind() == VoiceWire.BYE) {
-                    finish("iPhone audio ended. Use Android for the call.");
-                } else if (!uplink.offer(message.payload())) {
+                receivePacket(data, packet.getLength(), packet.getSocketAddress());
+            }
+        } catch (IOException error) {
+            finish("The Wi-Fi call audio link stopped.");
+        }
+    }
+
+    private void receivePacket(byte[] data, int length, SocketAddress source) {
+        // Before a peer is chosen, only an authenticated hello can advance the receive counter.
+        if (!established && (length != VoiceWire.OVERHEAD || data[0] != VoiceWire.HELLO)) return;
+        try {
+            VoiceWire.Packet message = wire.open(data, length);
+            if (message == null) return;
+            last = SystemClock.elapsedRealtime();
+            if (!established) {
+                peer = source;
+                established = true;
+                send(VoiceWire.HELLO, EMPTY);
+                new Thread(this::runHelper, "bridge-root-audio").start();
+            } else if (message.kind() == VoiceWire.HELLO) {
+                send(VoiceWire.HELLO, EMPTY);
+            } else if (message.kind() == VoiceWire.BYE) {
+                finish("iPhone audio ended. Use Android for the call.");
+            } else {
+                byte[] frame = usesBluetooth() ? BluetoothVoiceCodec.decode(message.payload()) : message.payload();
+                if (frame != null && !uplink.offer(frame)) {
                     uplink.poll();
-                    uplink.offer(message.payload());
+                    uplink.offer(frame);
                 }
             }
-        } catch (Exception error) {
+        } catch (GeneralSecurityException ignored) {
+            // Reject malformed or unauthenticated packets without interrupting the call.
+        } catch (IOException error) {
             finish("The call audio link stopped.");
         }
     }
@@ -135,7 +179,7 @@ final class RootCallAudio {
                 new Thread(() -> writeMicrophone(process), "bridge-audio-uplink").start();
                 byte[] frame = new byte[RootAudioMain.FRAME];
                 while (!closed.get() && input.readNBytes(frame, 0, frame.length) == frame.length) {
-                    send(VoiceWire.PCM, frame);
+                    send(VoiceWire.PCM, usesBluetooth() ? BluetoothVoiceCodec.encode(frame) : frame);
                 }
             }
             finish("Android stopped supplying cellular audio.");
@@ -159,14 +203,15 @@ final class RootCallAudio {
     }
 
     private synchronized void send(int kind, byte[] payload) throws IOException, GeneralSecurityException {
-        if (closed.get() || peer == null) return;
+        if (closed.get() || !established) return;
         byte[] data = wire.seal(kind, payload);
-        socket.send(new DatagramPacket(data, data.length, peer));
+        if (bluetooth != null) bluetooth.send(this, data);
+        else socket.send(new DatagramPacket(data, data.length, peer));
     }
 
     void finish(String reason) {
         if (!closed.compareAndSet(false, true)) return;
-        socket.close();
+        if (socket != null) socket.close();
         java.lang.Process process = helper;
         if (process != null) process.destroy();
         uplink.clear();

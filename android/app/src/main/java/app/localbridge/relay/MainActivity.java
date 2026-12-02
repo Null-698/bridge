@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
             if (!checked) return;
             new AlertDialog.Builder(this)
                     .setTitle("Enable root call audio?")
-                    .setMessage("When you choose iPhone audio during a call, Bridge uses your existing Android root manager to access both sides of the call. Audio is sent over local Wi-Fi to the paired iPhone.")
+                    .setMessage("When you choose iPhone audio during a call, Bridge uses your existing Android root manager to access both sides of the call. Audio is sent to the paired iPhone over Bluetooth, or Wi-Fi when you select it.")
                     .setNegativeButton("Cancel", (dialog, which) -> rootAudio.setChecked(false))
                     .setOnCancelListener(dialog -> rootAudio.setChecked(false))
                     .setPositiveButton("Enable", null)

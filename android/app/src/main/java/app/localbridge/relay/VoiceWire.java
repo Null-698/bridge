@@ -13,10 +13,12 @@ final class VoiceWire {
     private static final int FROM_ANDROID = 0x42524441;
     private static final int FROM_IPHONE = 0x42524449;
     private final SecretKeySpec key;
+    private final int frameBytes;
     private long sent;
     private long received;
 
-    VoiceWire(byte[] key) {
+    VoiceWire(byte[] key, int frameBytes) {
+        this.frameBytes = frameBytes;
         this.key = new SecretKeySpec(key.clone(), "AES");
     }
 
@@ -29,7 +31,7 @@ final class VoiceWire {
     }
 
     synchronized Packet open(byte[] datagram, int length) throws GeneralSecurityException {
-        if (length != OVERHEAD && length != OVERHEAD + RootAudioMain.FRAME) return null;
+        if (length != OVERHEAD && length != OVERHEAD + frameBytes) return null;
         byte[] header = Arrays.copyOf(datagram, 9);
         var bytes = ByteBuffer.wrap(header);
         int kind = bytes.get() & 0xff;

@@ -41,6 +41,7 @@ struct BridgeView: View {
     @State private var confirmingForget = false
     @State private var composing = false
     @State private var dialing = false
+    @AppStorage("callAudioTransport") private var callAudioTransport: VoiceTransport = .bluetooth
 
     var body: some View {
         NavigationStack {
@@ -103,8 +104,13 @@ struct BridgeView: View {
                     if relay.audioRequested {
                         Button("Use Android audio", systemImage: "iphone", action: relay.leaveCallAudio)
                     } else {
+                        Picker("Call audio connection", selection: $callAudioTransport) {
+                            ForEach(VoiceTransport.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
                         Button("Use iPhone audio", systemImage: "headphones") {
-                            Task { await relay.startCallAudio() }
+                            Task { await relay.startCallAudio(transport: callAudioTransport) }
                         }
                     }
                 }
