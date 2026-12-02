@@ -1,0 +1,430 @@
+import AccessorySetupKit
+import CoreBluetooth
+import Foundation
+import Observation
+import UIKit
+import UserNotifications
+
+@MainActor
+@Observable
+final class Relay: NSObject {
+    static let shared = Relay()
+    private static let service = CBUUID(string: "FC8CBE53-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let inboxUUID = CBUUID(string: "FC8CBE54-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let events = CBUUID(string: "FC8CBE55-DAE4-4DAE-A19A-5FE64D91C37E")
+    private static let peerPreference = "approvedAndroid"
+
+    private(set) var status = "Waiting for setup"
+    private(set) var store = RelayStore.load()
+    private(set) var pickerReady = false
+    private(set) var connected = false
+    private(set) var syncing = false
+    private(set) var paired = false
+
+    @ObservationIgnored private let accessories = ASAccessorySession()
+    @ObservationIgnored private var central: CBCentralManager?
+    @ObservationIgnored private var device: CBPeripheral?
+    @ObservationIgnored private var writeCharacteristic: CBCharacteristic?
+    @ObservationIgnored private var wire: Wire?
+    @ObservationIgnored private var frame = InboundFrame()
+    @ObservationIgnored private var session = ""
+    @ObservationIgnored private var challenge = ""
+    @ObservationIgnored private var sendSequence = 0
+    @ObservationIgnored private var receiveSequence = 0
+    @ObservationIgnored private var writes: [Data] = []
+    @ObservationIgnored private var writing = false
+    @ObservationIgnored private var pendingContacts: [Contact]?
+    @ObservationIgnored private var syncDeadline: Task<Void, Never>?
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var suspendedForError = false
+    @ObservationIgnored private var started = false
+
+    private var approvedID: UUID? {
+        UserDefaults.standard.string(forKey: Self.peerPreference).flatMap(UUID.init(uuidString:))
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        if let code = PairingKey.read(), let savedWire = try? Wire(code: code), approvedID != nil {
+            wire = savedWire
+            paired = true
+            prepareCentral()
+        }
+        accessories.activate(on: .main) { [weak self] event in
+            MainActor.assumeIsolated { self?.accessoryEvent(event) }
+        }
+    }
+
+    func pair(code: String) async {
+        guard pickerReady, !paired else { return }
+        let key = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        do {
+            wire = try Wire(code: key)
+            try PairingKey.write(key)
+        } catch {
+            status = "Enter the 32-character pairing key shown in Bridge on Android."
+            return
+        }
+        let descriptor = ASDiscoveryDescriptor()
+        descriptor.bluetoothServiceUUID = Self.service
+        descriptor.bluetoothServiceDataBlob = Data([0x42, 0x01])
+        descriptor.bluetoothServiceDataMask = Data([0xff, 0xff])
+        let image = UIImage(systemName: "iphone.radiowaves.left.and.right") ?? UIImage()
+        let item = ASPickerDisplayItem(name: "Bridge Android", productImage: image, descriptor: descriptor)
+        do {
+            try await accessories.showPicker(for: [item])
+        } catch {
+            status = "Couldn’t open the accessory picker. Start the Android relay and try again."
+        }
+    }
+
+    private func accessoryEvent(_ event: ASAccessoryEvent) {
+        switch event.eventType {
+        case .activated:
+            pickerReady = true
+            if paired { findApprovedDevice() }
+        case .accessoryAdded:
+            guard let id = event.accessory?.bluetoothIdentifier, wire != nil else { return }
+            if let device, device.identifier != id {
+                central?.cancelPeripheralConnection(device)
+                self.device = nil
+                resetLink()
+            }
+            UserDefaults.standard.set(id.uuidString, forKey: Self.peerPreference)
+            paired = true
+            suspendedForError = false
+            prepareCentral()
+            findApprovedDevice()
+        case .accessoryRemoved:
+            if event.accessory?.bluetoothIdentifier == approvedID { clearPairing() }
+        default:
+            break
+        }
+    }
+
+    func reconnect(code: String) {
+        if !code.isEmpty {
+            let key = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            do {
+                let replacement = try Wire(code: key)
+                try PairingKey.write(key)
+                wire = replacement
+            } catch {
+                status = "Enter the pairing key shown on Android."
+                return
+            }
+        }
+        suspendedForError = false
+        if let device, device.state == .connected, !connected {
+            central?.cancelPeripheralConnection(device)
+        } else {
+            findApprovedDevice()
+        }
+    }
+
+    func forget() async {
+        let previous = approvedID
+        if let accessory = accessories.accessories.first(where: { $0.bluetoothIdentifier == previous }) {
+            do {
+                try await accessories.removeAccessory(accessory)
+            } catch {
+                status = "Couldn’t remove the accessory. Try again in Bluetooth Settings."
+                return
+            }
+        }
+        clearPairing()
+    }
+
+    private func clearPairing() {
+        retry?.cancel()
+        if let device { central?.cancelPeripheralConnection(device) }
+        device = nil
+        resetLink()
+        PairingKey.erase()
+        wire = nil
+        paired = false
+        suspendedForError = false
+        UserDefaults.standard.removeObject(forKey: Self.peerPreference)
+        do {
+            try RelayStore.erase()
+            store = RelayStore()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            status = "Waiting for setup"
+        } catch {
+            status = "Pairing removed. Bridge couldn’t clear the saved feed."
+        }
+    }
+
+    func enableAlerts() async {
+        do {
+            let approved = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            if !approved { status = "Enable Bridge alerts in Settings → Notifications." }
+        } catch {
+            status = "Couldn’t request notification permission."
+        }
+    }
+
+    func syncContacts() {
+        guard connected, !syncing else { return }
+        syncing = true
+        send("contacts")
+        syncDeadline?.cancel()
+        syncDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self, self.syncing else { return }
+            self.pendingContacts = nil
+            self.syncing = false
+            self.status = "Contact sync timed out. Try again with the phones nearby."
+        }
+    }
+
+    private func prepareCentral() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: .main, options: [
+            CBCentralManagerOptionRestoreIdentifierKey: "app.localbridge.companion.central",
+            CBCentralManagerOptionShowPowerAlertKey: false
+        ])
+    }
+
+    private func findApprovedDevice() {
+        guard !suspendedForError, let central, central.state == .poweredOn, let id = approvedID else { return }
+        if let device, device.identifier == id {
+            connect(device)
+        } else if let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+            connect(known)
+        } else {
+            status = "Waiting for the Android relay"
+            central.scanForPeripherals(withServices: [Self.service])
+        }
+    }
+
+    private func connect(_ peripheral: CBPeripheral) {
+        guard peripheral.identifier == approvedID else { return }
+        device = peripheral
+        peripheral.delegate = self
+        if peripheral.state == .disconnected {
+            status = "Waiting for the Android relay"
+            central?.connect(peripheral)
+        } else if peripheral.state == .connected && writeCharacteristic == nil {
+            peripheral.discoverServices([Self.service])
+        }
+    }
+
+    private func retryConnection() {
+        guard paired, !suspendedForError else { return }
+        retry?.cancel()
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.findApprovedDevice()
+        }
+    }
+
+    private func resetLink() {
+        connected = false
+        syncing = false
+        writeCharacteristic = nil
+        frame = InboundFrame()
+        session = ""
+        challenge = ""
+        sendSequence = 0
+        receiveSequence = 0
+        pendingContacts = nil
+        writes.removeAll()
+        writing = false
+        syncDeadline?.cancel()
+    }
+
+    private func receive(_ packet: Packet) throws {
+        if session.isEmpty {
+            guard packet.kind == "hello", !packet.session.isEmpty, packet.seq == 1 else { throw WireError.invalidFrame }
+            session = packet.session
+            receiveSequence = packet.seq
+            challenge = UUID().uuidString
+            send("auth", challenge: challenge)
+            return
+        }
+        guard packet.session == session, packet.seq == receiveSequence + 1 else { throw WireError.invalidFrame }
+        receiveSequence = packet.seq
+        if !connected {
+            guard packet.kind == "ready", packet.challenge == challenge else { throw WireError.invalidFrame }
+            connected = true
+            status = "Connected to Android"
+            return
+        }
+        switch packet.kind {
+        case "sms", "call":
+            try storeEvent(packet)
+        case "contacts_start":
+            if syncing { pendingContacts = [] }
+        case "contact":
+            if let number = packet.number, let name = packet.name, pendingContacts != nil {
+                pendingContacts?.append(Contact(name: name, number: number))
+            }
+        case "contacts_end":
+            guard let contacts = pendingContacts else { return }
+            var next = store
+            next.contacts = contacts
+            try next.save()
+            store = next
+            pendingContacts = nil
+            syncing = false
+            status = "Synced \(contacts.count) contact entries"
+        case "notice":
+            if let text = packet.body { status = text }
+            pendingContacts = nil
+            syncing = false
+        default:
+            break
+        }
+    }
+
+    private func storeEvent(_ packet: Packet) throws {
+        guard let id = packet.id, let time = packet.time else { throw WireError.invalidFrame }
+        if !store.events.contains(where: { $0.id == id }) {
+            let event = RelayEvent(id: id, kind: packet.kind, sender: packet.from ?? "",
+                                   body: packet.body ?? "", date: Date(timeIntervalSince1970: time / 1000))
+            var next = store
+            next.events.insert(event, at: 0)
+            next.events = Array(next.events.prefix(200))
+            try next.save()
+            store = next
+            let currentCall = Date().timeIntervalSince(event.date) < 30
+            if event.kind == "sms" || currentCall { notify(event) }
+        }
+        send("ack", id: id)
+    }
+
+    private func notify(_ event: RelayEvent) {
+        let content = UNMutableNotificationContent()
+        content.title = event.kind == "call" ? "Android phone is ringing" : "New SMS on Android"
+        content.body = "Open Bridge to view the update."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: event.id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    private func send(_ kind: String, id: String? = nil, challenge: String? = nil) {
+        guard let wire, let device, let writeCharacteristic else { return }
+        do {
+            let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id, challenge: challenge)
+            let data = try wire.seal(packet)
+            let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
+            writes += stride(from: 0, to: data.count, by: limit).map { offset in
+                data.subdata(in: offset..<min(data.count, offset + limit))
+            }
+            sendSequence += 1
+            writeNext(device, writeCharacteristic)
+        } catch {
+            stopLink("The relay couldn’t send an update.")
+        }
+    }
+
+    private func writeNext(_ device: CBPeripheral, _ characteristic: CBCharacteristic) {
+        guard !writing, !writes.isEmpty else { return }
+        writing = true
+        device.writeValue(writes.removeFirst(), for: characteristic, type: .withResponse)
+    }
+
+    private func stopLink(_ message: String) {
+        status = message
+        suspendedForError = true
+        retry?.cancel()
+        resetLink()
+        if let device { central?.cancelPeripheralConnection(device) }
+    }
+}
+
+extension Relay: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn {
+            findApprovedDevice()
+        } else if central.state == .poweredOff {
+            resetLink()
+            status = "Bluetooth is off"
+        } else if central.state == .unauthorized {
+            status = "Bluetooth access is disabled in Settings."
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dictionary: [String: Any]) {
+        guard let devices = dictionary[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+              let restored = devices.first(where: { $0.identifier == approvedID }) else { return }
+        device = restored
+        restored.delegate = self
+        if restored.state == .connected {
+            // A fresh session also covers a process killed midway through a framed event.
+            central.cancelPeripheralConnection(restored)
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi: NSNumber) {
+        guard peripheral.identifier == approvedID else { return }
+        central.stopScan()
+        connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral.identifier == approvedID else { return }
+        retryConnection()
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard peripheral.identifier == approvedID else { return }
+        resetLink()
+        if !suspendedForError {
+            status = "Waiting for the Android relay"
+            retryConnection()
+        }
+    }
+}
+
+extension Relay: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral.identifier == approvedID else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.service }) else {
+            stopLink("The approved accessory doesn’t offer the Bridge service.")
+            return
+        }
+        peripheral.discoverCharacteristics([Self.inboxUUID, Self.events], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral.identifier == approvedID else { return }
+        guard error == nil, let input = service.characteristics?.first(where: { $0.uuid == Self.inboxUUID }),
+              let output = service.characteristics?.first(where: { $0.uuid == Self.events }) else {
+            stopLink("The Android relay did not expose its sync channel.")
+            return
+        }
+        writeCharacteristic = input
+        peripheral.setNotifyValue(true, for: output)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == approvedID, characteristic.uuid == Self.events else { return }
+        if error != nil || !characteristic.isNotifying { stopLink("Couldn’t subscribe to Android updates.") }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == approvedID, characteristic.uuid == Self.events,
+              let value = characteristic.value, let wire, error == nil else { return }
+        do {
+            if let packet = try frame.add(value) { try receive(wire.open(packet)) }
+        } catch {
+            stopLink(connected ? "Couldn’t verify or save an Android update." : "Pairing key didn’t match. Check the key and reconnect.")
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == approvedID, characteristic.uuid == Self.inboxUUID else { return }
+        writing = false
+        if error == nil { writeNext(peripheral, characteristic) }
+        else { stopLink("The Android relay didn’t accept an update.") }
+    }
+}

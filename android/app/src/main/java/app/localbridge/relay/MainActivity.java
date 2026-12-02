@@ -1,0 +1,153 @@
+package app.localbridge.relay;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import java.util.ArrayList;
+
+public final class MainActivity extends Activity {
+    private static final int ACCESS = 1;
+    private TextView status;
+    private TextView code;
+    private Switch calls;
+    private Switch sms;
+    private Switch contacts;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        var page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(24), dp(24), dp(24), dp(32));
+        var scroll = new ScrollView(this);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            var bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
+        scroll.addView(page);
+        setContentView(scroll);
+
+        TextView title = text("Bridge", 38);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        page.addView(title);
+        status = text("", 17);
+        page.addView(status);
+        page.addView(text("Pair your iPhone", 22));
+        page.addView(text("Enter this key in Bridge on your iPhone, then choose Bridge in Apple’s accessory picker. Keep this key private.", 16));
+        code = text(RelayState.pairingCode(this), 16);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 33) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        page.addView(code);
+
+        page.addView(text("Allow your paired iPhone to receive", 21));
+        calls = toggle(page, "Incoming call alerts", "calls", true);
+        sms = toggle(page, "Incoming SMS", "sms", false);
+        contacts = toggle(page, "Contacts when requested", "contacts", false);
+        button(page, "Start or update relay", () -> {
+            updateSettings();
+            ArrayList<String> permissions = new ArrayList<>();
+            require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
+            require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
+            require(permissions, Manifest.permission.POST_NOTIFICATIONS);
+            if (calls.isChecked()) require(permissions, Manifest.permission.READ_PHONE_STATE);
+            if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
+            if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
+            if (permissions.isEmpty()) startRelay();
+            else requestPermissions(permissions.toArray(new String[0]), ACCESS);
+        });
+        button(page, "Stop relay", () -> {
+            stopRelay();
+            status.setText("Relay stopped");
+        });
+        button(page, "Reset pairing key", () -> new AlertDialog.Builder(this)
+                .setMessage("This disconnects the paired iPhone and clears pending alerts and messages.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset", (dialog, which) -> {
+                    stopRelay();
+                    RelayState.forgetPhone(this);
+                    code.setText(RelayState.pairingCode(this));
+                    status.setText("Pairing key reset. Start the relay to pair again.");
+                }).show());
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        var settings = RelayState.preferences(this);
+        status.setText(RelayService.isRunning() ? "Relay running" : settings.getString("error", "Relay stopped"));
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ACCESS) startRelay();
+    }
+
+    private void updateSettings() {
+        RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
+                .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked()).commit();
+    }
+
+    private void startRelay() {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            status.setText("Nearby devices permission is required.");
+            return;
+        }
+        RelayState.preferences(this).edit().putBoolean("running", true).remove("error").commit();
+        var service = new Intent(this, RelayService.class);
+        stopService(service);
+        startForegroundService(service);
+        status.setText("Starting the relay…");
+        status.postDelayed(() -> status.setText(RelayService.isRunning() ? "Relay running"
+                : RelayState.preferences(this).getString("error", "Relay stopped")), 800);
+    }
+
+    private void stopRelay() {
+        RelayState.preferences(this).edit().putBoolean("running", false).remove("error").commit();
+        stopService(new Intent(this, RelayService.class));
+    }
+
+    private void require(ArrayList<String> permissions, String permission) {
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) permissions.add(permission);
+    }
+
+    private Switch toggle(LinearLayout layout, String label, String name, boolean defaultValue) {
+        var toggle = new Switch(this);
+        toggle.setText(label);
+        toggle.setTextSize(16);
+        toggle.setMinHeight(dp(48));
+        toggle.setChecked(RelayState.preferences(this).getBoolean(name, defaultValue));
+        layout.addView(toggle);
+        return toggle;
+    }
+
+    private void button(LinearLayout layout, String label, Runnable action) {
+        var button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setOnClickListener(view -> action.run());
+        layout.addView(button, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+    }
+
+    private TextView text(String label, int size) {
+        var view = new TextView(this);
+        view.setText(label);
+        view.setTextSize(size);
+        view.setTextColor(Color.rgb(21, 46, 38));
+        view.setPadding(0, dp(8), 0, dp(8));
+        return view;
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+}

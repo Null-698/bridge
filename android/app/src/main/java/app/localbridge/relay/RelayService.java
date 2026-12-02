@@ -1,0 +1,411 @@
+package app.localbridge.relay;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattServer;
+import android.bluetooth.BluetoothGattServerCallback;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
+import android.bluetooth.le.AdvertiseCallback;
+import android.bluetooth.le.AdvertiseData;
+import android.bluetooth.le.AdvertiseSettings;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.ParcelUuid;
+import android.provider.ContactsContract.CommonDataKinds.Phone;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyManager;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.UUID;
+
+@SuppressLint("MissingPermission")
+public final class RelayService extends Service {
+    static final String STOP = "app.localbridge.relay.STOP";
+    private static final String CHANNEL = "bridge";
+    private static final UUID SERVICE = UUID.fromString("fc8cbe53-dae4-4dae-a19a-5fe64d91c37e");
+    private static final UUID WRITE = UUID.fromString("fc8cbe54-dae4-4dae-a19a-5fe64d91c37e");
+    private static final UUID EVENTS = UUID.fromString("fc8cbe55-dae4-4dae-a19a-5fe64d91c37e");
+    private static final UUID CCC = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
+    private static volatile RelayService instance;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ArrayDeque<byte[]> outgoing = new ArrayDeque<>();
+    private final HashSet<String> sent = new HashSet<>();
+    private BluetoothGattServer server;
+    private BluetoothGattCharacteristic eventCharacteristic;
+    private android.bluetooth.le.BluetoothLeAdvertiser advertiser;
+    private BluetoothDevice peer;
+    private Wire.Inbound inbound = new Wire.Inbound();
+    private Wire wire;
+    private String session;
+    private long outSequence;
+    private long inSequence;
+    private int payloadSize = 20;
+    private int chunkSize;
+    private int cursor;
+    private boolean subscribed;
+    private boolean authenticated;
+    private TelephonyManager telephony;
+    private CallWatcher calls;
+    private boolean listeningForCalls;
+
+    static void flushPending() {
+        RelayService service = instance;
+        if (service != null) service.handler.post(service::flush);
+    }
+
+    static boolean isRunning() {
+        return instance != null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int id) {
+        if (intent != null && STOP.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!RelayState.preferences(this).getBoolean("running", false) || !canUseBluetooth()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (instance == this) return START_STICKY;
+        startForeground(1, notification());
+        var manager = getSystemService(BluetoothManager.class);
+        var adapter = manager == null ? null : manager.getAdapter();
+        if (adapter == null || !adapter.isEnabled() || adapter.getBluetoothLeAdvertiser() == null) {
+            fail("This Android phone cannot advertise over Bluetooth. Check that Bluetooth is on.");
+            return START_NOT_STICKY;
+        }
+        try {
+            wire = new Wire(RelayState.pairingCode(this));
+            advertiser = adapter.getBluetoothLeAdvertiser();
+            server = manager.openGattServer(this, callbacks);
+            if (server == null) {
+                fail("Could not open the Bluetooth service.");
+                return START_NOT_STICKY;
+            }
+            var write = new BluetoothGattCharacteristic(WRITE, BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE);
+            eventCharacteristic = new BluetoothGattCharacteristic(EVENTS, BluetoothGattCharacteristic.PROPERTY_INDICATE, 0);
+            eventCharacteristic.addDescriptor(new BluetoothGattDescriptor(CCC,
+                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
+            var service = new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+            service.addCharacteristic(write);
+            service.addCharacteristic(eventCharacteristic);
+            if (!server.addService(service)) {
+                fail("Could not publish the Bluetooth service.");
+                return START_NOT_STICKY;
+            }
+            instance = this;
+            RelayState.preferences(this).edit().remove("error").apply();
+            telephony = getSystemService(TelephonyManager.class);
+            if (telephony != null && RelayState.preferences(this).getBoolean("calls", false)
+                    && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+                calls = new CallWatcher();
+                telephony.registerTelephonyCallback(getMainExecutor(), calls);
+                listeningForCalls = true;
+            }
+            return START_STICKY;
+        } catch (RuntimeException error) {
+            fail("Bridge could not start with the current phone permissions or Bluetooth state.");
+            return START_NOT_STICKY;
+        }
+    }
+
+    private boolean canUseBluetooth() {
+        return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void fail(String message) {
+        RelayState.preferences(this).edit().putString("error", message).putBoolean("running", false).apply();
+        stopSelf();
+    }
+
+    private Notification notification() {
+        var manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Bridge relay", NotificationManager.IMPORTANCE_LOW));
+        var open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("Bridge is listening")
+                .setContentText("Your paired iPhone can receive enabled updates.")
+                .setContentIntent(open).setOngoing(true).build();
+    }
+
+    private final AdvertiseCallback advertising = new AdvertiseCallback() {
+        @Override public void onStartFailure(int code) {
+            fail("Bluetooth advertising failed (" + code + ").");
+        }
+    };
+
+    private void advertise() {
+        if (server == null) return;
+        var settings = new AdvertiseSettings.Builder().setConnectable(true)
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).build();
+        var uuid = new ParcelUuid(SERVICE);
+        var primary = new AdvertiseData.Builder().addServiceUuid(uuid).build();
+        var response = new AdvertiseData.Builder().addServiceData(uuid, new byte[] {0x42, 0x01}).build();
+        try {
+            advertiser.startAdvertising(settings, primary, response, advertising);
+        } catch (RuntimeException error) {
+            fail("Bluetooth advertising could not start.");
+        }
+    }
+
+    private final BluetoothGattServerCallback callbacks = new BluetoothGattServerCallback() {
+        @Override public void onServiceAdded(int status, BluetoothGattService service) {
+            handler.post(() -> {
+                if (status == BluetoothGatt.GATT_SUCCESS) advertise();
+                else fail("Could not register the Bluetooth service.");
+            });
+        }
+
+        @Override public void onConnectionStateChange(BluetoothDevice device, int status, int state) {
+            handler.post(() -> {
+                if (server == null) return;
+                if (state == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    if (peer == null) {
+                        peer = device;
+                        handler.postDelayed(authTimeout, 25_000);
+                    } else if (!peer.equals(device)) {
+                        server.cancelConnection(device);
+                    }
+                } else if (device.equals(peer)) reset();
+            });
+        }
+
+        @Override public void onMtuChanged(BluetoothDevice device, int mtu) {
+            handler.post(() -> {
+                if (device.equals(peer)) payloadSize = Math.max(20, Math.min(244, mtu - 3));
+            });
+        }
+
+        @Override public void onDescriptorReadRequest(BluetoothDevice device, int request, int offset, BluetoothGattDescriptor descriptor) {
+            handler.post(() -> {
+                if (server == null) return;
+                boolean valid = CCC.equals(descriptor.getUuid()) && offset == 0;
+                var value = device.equals(peer) && subscribed
+                        ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
+                server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, valid ? value : null);
+            });
+        }
+
+        @Override public void onDescriptorWriteRequest(BluetoothDevice device, int request, BluetoothGattDescriptor descriptor,
+                                                       boolean prepared, boolean response, int offset, byte[] value) {
+            handler.post(() -> {
+                if (server == null) return;
+                boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE);
+                boolean disable = Arrays.equals(value, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
+                boolean valid = device.equals(peer) && CCC.equals(descriptor.getUuid()) && !prepared && offset == 0 && (enable || disable);
+                if (response) server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
+                if (!valid) return;
+                if (enable && !subscribed) {
+                    subscribed = true;
+                    session = UUID.randomUUID().toString();
+                    send("hello", new JSONObject());
+                } else if (disable && subscribed) {
+                    disconnect();
+                }
+            });
+        }
+
+        @Override public void onCharacteristicWriteRequest(BluetoothDevice device, int request, BluetoothGattCharacteristic characteristic,
+                                                           boolean prepared, boolean response, int offset, byte[] value) {
+            handler.post(() -> {
+                if (server == null) return;
+                boolean valid = device.equals(peer) && subscribed && WRITE.equals(characteristic.getUuid()) && !prepared && offset == 0;
+                if (response) server.sendResponse(device, request, valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
+                if (!valid) return;
+                try {
+                    byte[] packet = inbound.add(value);
+                    if (packet != null) receive(wire.open(packet));
+                } catch (Exception error) {
+                    disconnect();
+                }
+            });
+        }
+
+        @Override public void onNotificationSent(BluetoothDevice device, int status) {
+            handler.post(() -> {
+                if (!device.equals(peer) || chunkSize == 0 || outgoing.isEmpty()) return;
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    disconnect();
+                    return;
+                }
+                cursor += chunkSize;
+                chunkSize = 0;
+                if (cursor == outgoing.peekFirst().length) {
+                    outgoing.removeFirst();
+                    cursor = 0;
+                }
+                transmit();
+            });
+        }
+    };
+
+    private final Runnable authTimeout = () -> {
+        if (!authenticated) disconnect();
+    };
+
+    private void receive(JSONObject message) throws JSONException {
+        long sequence = message.getLong("seq");
+        if (!session.equals(message.getString("session")) || sequence != inSequence + 1) {
+            disconnect();
+            return;
+        }
+        inSequence = sequence;
+        String kind = message.getString("kind");
+        if (!authenticated) {
+            String challenge = message.optString("challenge");
+            if (!"auth".equals(kind) || !challenge.matches("[0-9a-fA-F-]{36}")) {
+                disconnect();
+                return;
+            }
+            authenticated = true;
+            handler.removeCallbacks(authTimeout);
+            send("ready", new JSONObject().put("challenge", challenge));
+            flush();
+            return;
+        }
+        if ("ack".equals(kind)) RelayState.acknowledge(this, message.getString("id"));
+        if ("contacts".equals(kind)) sendContacts();
+    }
+
+    private void sendContacts() throws JSONException {
+        if (!RelayState.preferences(this).getBoolean("contacts", false)
+                || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            send("notice", new JSONObject().put("body", "Contact sync is disabled on Android."));
+            return;
+        }
+        // Assemble the bounded snapshot before replacing the iPhone’s current contacts.
+        JSONArray contacts = new JSONArray();
+        try (var rows = getContentResolver().query(Phone.CONTENT_URI,
+                new String[] {Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, Phone.DISPLAY_NAME + " ASC")) {
+            while (rows != null && rows.moveToNext() && contacts.length() < 300) {
+                String name = rows.getString(0);
+                String number = rows.getString(1);
+                if (number != null && !number.isBlank()) {
+                    contacts.put(new JSONObject().put("name", limit(name == null ? "" : name, 150))
+                            .put("number", limit(number, 64)));
+                }
+            }
+        } catch (SecurityException error) {
+            send("notice", new JSONObject().put("body", "Android no longer allows access to contacts."));
+            return;
+        }
+        if (outgoing.size() + contacts.length() + 2 >= 420) {
+            send("notice", new JSONObject().put("body", "Relay is busy. Try contact sync again."));
+            return;
+        }
+        send("contacts_start", new JSONObject());
+        for (int i = 0; i < contacts.length(); i++) send("contact", contacts.getJSONObject(i));
+        send("contacts_end", new JSONObject());
+    }
+
+    private static String limit(String value, int count) {
+        return value.substring(0, Math.min(value.length(), count));
+    }
+
+    private void send(String kind, JSONObject data) {
+        if (!subscribed || outgoing.size() >= 420) return;
+        try {
+            data.put("kind", kind).put("session", session).put("seq", outSequence + 1);
+            outgoing.addLast(wire.seal(data));
+            outSequence++;
+            transmit();
+        } catch (Exception error) {
+            disconnect();
+        }
+    }
+
+    private void flush() {
+        if (!authenticated) return;
+        var events = RelayState.pending(this);
+        for (int i = 0; authenticated && i < events.length() && outgoing.size() < 420; i++) {
+            JSONObject event = events.optJSONObject(i);
+            if (event != null && sent.add(event.optString("id"))) send(event.optString("kind"), event);
+        }
+    }
+
+    private void transmit() {
+        if (server == null || peer == null || chunkSize != 0 || outgoing.isEmpty()) return;
+        byte[] packet = outgoing.peekFirst();
+        int end = Math.min(packet.length, cursor + payloadSize);
+        byte[] chunk = Arrays.copyOfRange(packet, cursor, end);
+        chunkSize = chunk.length;
+        if (server.notifyCharacteristicChanged(peer, eventCharacteristic, true, chunk) != BluetoothStatusCodes.SUCCESS) disconnect();
+    }
+
+    private void disconnect() {
+        BluetoothDevice device = peer;
+        reset();
+        if (server != null && device != null) server.cancelConnection(device);
+    }
+
+    private void reset() {
+        handler.removeCallbacks(authTimeout);
+        peer = null;
+        session = null;
+        subscribed = false;
+        authenticated = false;
+        outSequence = 0;
+        inSequence = 0;
+        payloadSize = 20;
+        cursor = 0;
+        chunkSize = 0;
+        inbound = new Wire.Inbound();
+        sent.clear();
+        outgoing.clear();
+    }
+
+    @Override public void onDestroy() {
+        if (instance == this) instance = null;
+        if (listeningForCalls) telephony.unregisterTelephonyCallback(calls);
+        if (canUseBluetooth()) {
+            if (advertiser != null) advertiser.stopAdvertising(advertising);
+            disconnect();
+            if (server != null) server.close();
+        }
+        server = null;
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    private final class CallWatcher extends TelephonyCallback implements TelephonyCallback.CallStateListener {
+        private int previous = TelephonyManager.CALL_STATE_IDLE;
+
+        @Override public void onCallStateChanged(int state) {
+            if (state == TelephonyManager.CALL_STATE_RINGING && previous != state) {
+                try {
+                    RelayState.record(RelayService.this, RelayState.event("call", "", "Incoming call on Android"));
+                    flush();
+                } catch (JSONException ignored) {
+                    // The alert is skipped if it cannot be represented.
+                }
+            }
+            previous = state;
+        }
+    }
+}
