@@ -8,15 +8,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.telecom.TelecomManager;
 import android.text.InputType;
-import android.widget.Button;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.TextView;
 import android.widget.Toast;
 
 public final class BridgeDialerActivity extends Activity {
+    private BridgeUi ui;
     private LinearLayout controls;
+    private LinearLayout dialForm;
     private EditText number;
     private BridgeInCallService observed;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -38,26 +42,50 @@ public final class BridgeDialerActivity extends Activity {
         super.onCreate(state);
         setShowWhenLocked(true);
         setTurnScreenOn(true);
-        var page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-        page.setPadding(padding, padding * 2, padding, padding * 2);
+        ui = new BridgeUi(this);
+        getWindow().setDecorFitsSystemWindows(false);
+        var screen = new FrameLayout(this);
+        screen.setBackgroundColor(ui.background);
+        screen.addView(ui.glow(), new FrameLayout.LayoutParams(-1, -1));
+        var page = ui.column();
+        page.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(28));
         var scroll = new ScrollView(this);
-        scroll.addView(page);
-        setContentView(scroll);
-        var title = new TextView(this);
-        title.setText("Bridge Phone");
-        title.setTextSize(24);
-        page.addView(title);
-        controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        page.addView(controls);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2));
+        screen.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        screen.setOnApplyWindowInsetsListener((view, insets) -> {
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            var keyboard = insets.getInsets(WindowInsets.Type.ime());
+            scroll.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+            return insets;
+        });
+        setContentView(screen);
+        var header = ui.row();
+        header.addView(ui.iconButton(R.drawable.bridge_back, "Back", this::finish),
+                new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        var title = ui.title("Phone", 26);
+        var titleLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        titleLayout.setMarginStart(ui.dp(14));
+        header.addView(title, titleLayout);
+        page.addView(header);
+        controls = ui.column();
+        ui.add(page, controls, 12);
+        dialForm = ui.card(20);
+        dialForm.addView(ui.title("Place a call", 17));
         number = new EditText(this);
         number.setSingleLine(true);
         number.setInputType(InputType.TYPE_CLASS_PHONE);
         number.setHint("Phone number");
-        page.addView(number);
-        button(page, "Place call on this phone", this::dial);
+        number.setContentDescription("Phone number");
+        number.setTextColor(ui.text);
+        number.setHintTextColor(ui.muted);
+        number.setBackground(ui.shape(ui.surface, 16));
+        number.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        number.setMinHeight(ui.dp(48));
+        ui.add(dialForm, number, 12);
+        button(dialForm, "Call", BridgeUi.Action.PRIMARY, this::dial);
+        ui.add(page, dialForm, 12);
         fillNumber(getIntent());
     }
 
@@ -109,34 +137,63 @@ public final class BridgeDialerActivity extends Activity {
     private void renderCalls() {
         controls.removeAllViews();
         var service = observed;
-        if (service == null) return;
-        for (var call : service.entries(false)) {
-            var title = new TextView(this);
+        var entries = service != null ? service.entries(false) : java.util.List.<BridgeInCallService.Entry>of();
+        dialForm.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
+        for (var call : entries) {
+            var panel = ui.card(20);
+            var caller = ui.row();
+            caller.addView(ui.iconBubble(R.drawable.bridge_call, ui.greenTint, ui.green, 48, 22),
+                    new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
             String label = !call.name().isEmpty() ? call.name() : call.number();
-            title.setText((label.isEmpty() ? "Phone call" : label) + " · " + call.state());
-            title.setTextSize(18);
-            controls.addView(title);
+            var details = ui.column();
+            details.addView(ui.title(label.isEmpty() ? "Phone call" : label, 18));
+            String callState = switch (call.state()) {
+                case "ringing" -> "Incoming call";
+                case "active" -> "Connected";
+                case "held" -> "On hold";
+                default -> "Connecting";
+            };
+            ui.add(details, ui.label(callState, 13, ui.muted, 500), 4);
+            var detailLayout = new LinearLayout.LayoutParams(0, -2, 1);
+            detailLayout.setMarginStart(ui.dp(12));
+            caller.addView(details, detailLayout);
+            panel.addView(caller);
             if ("ringing".equals(call.state())) {
-                button(controls, "Answer", () -> control(call.id(), "answer", null));
-                button(controls, "Decline", () -> control(call.id(), "hangup", null));
-                continue;
+                button(panel, "Answer", BridgeUi.Action.PRIMARY, () -> control(call.id(), "answer", null));
+                button(panel, "Decline", BridgeUi.Action.DESTRUCTIVE, () -> control(call.id(), "hangup", null));
+            } else {
+                if ("active".equals(call.state())) {
+                    if (call.canHold()) button(panel, "Hold", BridgeUi.Action.SECONDARY, () -> control(call.id(), "hold", null));
+                    button(panel, "Keypad", BridgeUi.Action.SECONDARY, () -> showKeys(call.id()));
+                }
+                if (call.canHold() && "held".equals(call.state())) {
+                    button(panel, "Resume", BridgeUi.Action.PRIMARY, () -> control(call.id(), "resume", null));
+                }
+                button(panel, "End call", BridgeUi.Action.DESTRUCTIVE, () -> control(call.id(), "hangup", null));
             }
-            button(controls, "End call", () -> control(call.id(), "hangup", null));
-            if ("active".equals(call.state())) {
-                if (call.canHold()) button(controls, "Hold", () -> control(call.id(), "hold", null));
-                button(controls, "Keypad", () -> showKeys(call.id()));
-            }
-            if (call.canHold() && "held".equals(call.state())) {
-                button(controls, "Resume", () -> control(call.id(), "resume", null));
-            }
+            ui.add(controls, panel, 12);
         }
     }
 
     private void showKeys(String id) {
-        String[] digits = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"};
-        new android.app.AlertDialog.Builder(this).setTitle("Call keypad")
-                .setItems(digits, (dialog, index) -> control(id, "dtmf", digits[index]))
-                .setNegativeButton("Done", null).show();
+        var pad = ui.column();
+        pad.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
+        String digits = "123456789*0#";
+        for (int r = 0; r < 4; r++) {
+            var row = ui.row();
+            row.setGravity(Gravity.CENTER);
+            for (int c = 0; c < 3; c++) {
+                String digit = String.valueOf(digits.charAt(r * 3 + c));
+                var key = ui.button(digit, BridgeUi.Action.SECONDARY, () -> control(id, "dtmf", digit));
+                key.setTextSize(22);
+                var layout = new LinearLayout.LayoutParams(0, ui.dp(54), 1);
+                if (c > 0) layout.setMarginStart(ui.dp(10));
+                row.addView(key, layout);
+            }
+            ui.add(pad, row, 8);
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Call keypad").setView(pad)
+                .setNegativeButton(getString(R.string.done), null).show();
     }
 
     private void control(String id, String action, String digit) {
@@ -146,11 +203,8 @@ public final class BridgeDialerActivity extends Activity {
         }
     }
 
-    private void button(LinearLayout parent, String label, Runnable action) {
-        var button = new Button(this);
-        button.setText(label);
-        button.setOnClickListener(view -> action.run());
-        parent.addView(button);
+    private void button(LinearLayout parent, String label, BridgeUi.Action style, Runnable action) {
+        ui.add(parent, ui.button(label, style, action), 10);
     }
 
     private void toast(String message) {

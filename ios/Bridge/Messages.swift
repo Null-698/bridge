@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MessageThread: Identifiable {
     let id: String
@@ -63,37 +64,186 @@ struct MessageRow: Identifiable {
 
 struct MessagesView: View {
     let relay: Relay
-    @State private var query = ""
+    @Binding var query: String
+    let onCompose: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var unreadOnly = false
+    @State private var editing = false
+    @State private var selected = Set<String>()
+
+    private var threads: [MessageThread] {
+        MessageThread.list(relay.store).filter { thread in
+            (!unreadOnly || thread.unread(in: relay.store) > 0)
+                && (query.isEmpty || thread.name(in: relay.store).localizedCaseInsensitiveContains(query)
+                    || thread.number.localizedCaseInsensitiveContains(query))
+        }
+    }
 
     var body: some View {
-        let threads = MessageThread.list(relay.store).filter {
-            query.isEmpty || $0.name(in: relay.store).localizedCaseInsensitiveContains(query)
-                || $0.number.localizedCaseInsensitiveContains(query)
+        VStack(spacing: 9) {
+            heading
+            BridgeSearchField(text: $query).padding(.horizontal, 16)
+            if threads.isEmpty {
+                ContentUnavailableView {
+                    Label(query.isEmpty ? (unreadOnly ? "No Unread Messages" : "No Messages") : "No Results",
+                          systemImage: "bubble.left")
+                } description: {
+                    if query.isEmpty && !unreadOnly {
+                        Text("Texts from your Android phone appear here.")
+                    }
+                } actions: {
+                    if query.isEmpty && !unreadOnly && relay.connected {
+                        Button("Sync Android history", systemImage: "arrow.clockwise", action: relay.syncHistory)
+                            .buttonStyle(.bordered)
+                            .disabled(relay.syncingHistory || relay.syncing)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(threads) { thread in
+                    destination(thread)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 27, bottom: 0, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+            if let status = relay.smsResult {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
         }
-        List(threads) { thread in
+    }
+
+    private var heading: some View {
+        BridgeColumnHeading(title: "Messages")
+            .frame(height: 44)
+            .overlay(alignment: .leading) {
+                Button(editing ? "Done" : "Edit") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        editing.toggle()
+                        if !editing { selected.removeAll() }
+                    }
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background { BridgeGlass() }
+                .buttonStyle(.plain)
+                .foregroundStyle(BridgePalette.accent(scheme))
+            }
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    Menu {
+                        Picker("Filter messages", selection: $unreadOnly) {
+                            Text("All Messages").tag(false)
+                            Text("Unread").tag(true)
+                        }
+                        Divider()
+                        Button("Sync Android history", systemImage: "arrow.clockwise", action: relay.syncHistory)
+                            .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
+                        if editing {
+                            Button("Mark Selected as Read", systemImage: "envelope.open") {
+                                markRead(threads.filter { selected.contains($0.id) })
+                            }
+                            .disabled(selected.isEmpty)
+                        } else {
+                            Button("Mark All as Read", systemImage: "envelope.open") {
+                                markRead(MessageThread.list(relay.store))
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.body.weight(.medium))
+                            .frame(width: 49, height: 44)
+                    }
+                    .accessibilityLabel("Message options")
+                    Button("Compose SMS", systemImage: "square.and.pencil", action: onCompose)
+                        .labelStyle(.iconOnly)
+                        .font(.title3)
+                        .frame(width: 50, height: 44)
+                        .buttonStyle(.plain)
+                }
+                .foregroundStyle(BridgePalette.accent(scheme))
+                .background { BridgeGlass() }
+            }
+            .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func destination(_ thread: MessageThread) -> some View {
+        if editing {
+            Button {
+                if !selected.insert(thread.id).inserted { selected.remove(thread.id) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: selected.contains(thread.id) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(BridgePalette.accent(scheme))
+                        .accessibilityHidden(true)
+                    row(thread)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected.contains(thread.id) ? .isSelected : [])
+        } else {
             NavigationLink {
                 ConversationView(relay: relay, key: thread.id, number: thread.number)
             } label: {
-                VStack(alignment: .leading) {
-                    let unread = thread.unread(in: relay.store)
-                    HStack {
-                        Text(thread.name(in: relay.store)).font(.headline)
-                        Spacer()
-                        if unread > 0 { Text("\(unread) unread").font(.caption).foregroundStyle(.tint) }
+                row(thread)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func row(_ thread: MessageThread) -> some View {
+        let unread = thread.unread(in: relay.store)
+        let draft = relay.store.drafts?[thread.id]
+        let name = thread.name(in: relay.store)
+        return HStack(spacing: 11) {
+            BridgeAvatar(name: name == thread.number || thread.number.isEmpty ? "" : name,
+                         data: relay.store.contactPhotos?[thread.id], diameter: 45)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(name).font(.headline).lineLimit(1)
+                    if unread > 0 {
+                        Text("\(unread)")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .foregroundStyle(BridgePalette.accent(scheme))
+                            .background { Capsule().fill(BridgePalette.selection(scheme)) }
+                            .accessibilityLabel("\(unread) unread")
                     }
-                    if let draft = relay.store.drafts?[thread.id] {
-                        Text("Draft: \(draft)").lineLimit(1)
-                    } else if let last = thread.messages.last {
-                        Text(last.body).lineLimit(1).foregroundStyle(.secondary)
-                    }
+                    Spacer(minLength: 0)
+                    if let last = thread.messages.last { BridgeSmallDate(date: last.date) }
+                }
+                if let draft {
+                    Text("Draft: \(draft)").font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                } else if let last = thread.messages.last {
+                    Text(last.body).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
         }
-        .overlay {
-            if threads.isEmpty { ContentUnavailableView("No messages", systemImage: "message") }
+        .padding(.vertical, 12)
+        .frame(minHeight: 81)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(BridgePalette.line(scheme)).frame(height: 0.65).padding(.leading, 56)
+                .accessibilityHidden(true)
         }
-        .searchable(text: $query, prompt: "Name or number")
-        .navigationTitle("SMS conversations")
+    }
+
+    private func markRead(_ threads: [MessageThread]) {
+        for thread in threads {
+            if let date = thread.messages.last(where: { $0.incoming })?.date {
+                relay.markRead(thread.id, through: date)
+            }
+        }
+        selected.removeAll()
+        editing = false
     }
 }
 
@@ -101,64 +251,46 @@ struct ConversationView: View {
     let relay: Relay
     let key: String
     let number: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var draft = ""
     @State private var subscription: Int?
     @State private var showError = false
+    @State private var showContact = false
+
+    private var canReply: Bool {
+        key.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) != nil
+    }
 
     var body: some View {
         let thread = MessageThread.list(relay.store).first { $0.id == key } ?? MessageThread(id: key, number: number)
         let newest = thread.messages.last(where: { $0.incoming })?.date
-        List {
-            if relay.store.contacts.contains(where: { MessageThread.key($0.number) == key }) {
-                Section {
-                    if let data = relay.store.contactPhotos?[key], let image = UIImage(data: data) {
-                        Image(uiImage: image).resizable().scaledToFill()
-                            .frame(width: 52, height: 52).clipShape(Circle())
-                            .accessibilityLabel("Contact photo")
-                    } else if relay.connected {
-                        Button("Load Android contact photo", systemImage: "person.crop.circle") { relay.requestContactPhoto(key) }
-                        if let result = relay.photoResult { Text(result).font(.footnote) }
-                    }
-                }
-            }
-            ForEach(thread.messages) { message in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message.body).textSelection(.enabled)
-                    HStack {
-                        Text(message.incoming ? "Received" : (message.status ?? "Sent"))
-                        Text(message.date, format: .dateTime.month().day().hour().minute())
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: message.incoming ? .leading : .trailing)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if key.range(of: #"^\+?[0-9]{3,20}$"#, options: .regularExpression) != nil {
-                VStack {
-                    if !relay.sims.isEmpty { SIMPicker(sims: relay.sims, selection: $subscription) }
-                    HStack {
-                        TextField("Message", text: $draft, axis: .vertical)
-                            .lineLimit(1...4)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Send", systemImage: "arrow.up.circle.fill") {
-                            if relay.sendSMS(to: key, body: draft, subscription: subscription) {
-                                draft = ""
-                            } else {
-                                showError = true
-                            }
+        let headings = dateHeadings(thread.messages)
+
+        VStack(spacing: 0) {
+            contactHeader(thread)
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(thread.messages) { message in
+                        if headings.contains(message.id) {
+                            Text(message.date, format: .dateTime.month().day().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 2)
                         }
-                        .labelStyle(.iconOnly)
-                        .font(.title2)
-                        .disabled(draft.isEmpty || !relay.connected || !relay.canSendSMS || relay.pendingSMS != nil)
+                        bubble(message)
                     }
                 }
-                .padding()
-                .background(.regularMaterial)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            if canReply { composer }
         }
-        .navigationTitle(thread.name(in: relay.store))
-        .navigationBarTitleDisplayMode(.inline)
+        .background { BridgeCanvas() }
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showContact) { contactSheet(thread) }
         .onAppear {
             draft = relay.store.drafts?[key] ?? ""
             subscription = relay.store.conversationSIM?[key]
@@ -172,6 +304,158 @@ struct ConversationView: View {
         } message: {
             Text("Check your Android connection, SIM and message length.")
         }
+    }
+
+    private func contactHeader(_ thread: MessageThread) -> some View {
+        VStack(spacing: -4) {
+            BridgeAvatar(name: thread.name(in: relay.store) == number ? "" : thread.name(in: relay.store),
+                         data: relay.store.contactPhotos?[key], diameter: 55)
+            Button {
+                showContact = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(thread.name(in: relay.store)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background { BridgeGlass() }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Show contact details")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 66)
+        .overlay(alignment: .topLeading) {
+            Button("Back", systemImage: "chevron.backward") { dismiss() }
+                .labelStyle(.iconOnly)
+                .font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .background { BridgeGlass() }
+                .padding(.leading, 16)
+        }
+        .padding(.bottom, 14)
+        .background {
+            LinearGradient(colors: [scheme == .dark ? .black.opacity(0.8) : .white.opacity(0.8), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    private func bubble(_ message: MessageRow) -> some View {
+        VStack(alignment: message.incoming ? .leading : .trailing, spacing: 3) {
+            Text(message.body)
+                .textSelection(.enabled)
+                .font(.body)
+                .foregroundStyle(message.incoming ? Color.primary : .white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background {
+                    let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: message.incoming ? 5 : 18,
+                                                       bottomTrailingRadius: message.incoming ? 18 : 5, topTrailingRadius: 18)
+                    if message.incoming {
+                        shape.fill(BridgePalette.panel(scheme))
+                    } else {
+                        shape.fill(LinearGradient(colors: [BridgePalette.blue, BridgePalette.violet],
+                                                  startPoint: .leading, endPoint: .trailing))
+                    }
+                }
+            if let status = message.status {
+                Text(status).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(message.incoming ? .trailing : .leading, 60)
+        .frame(maxWidth: .infinity, alignment: message.incoming ? .leading : .trailing)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text(message.date, format: .dateTime.month().day().hour().minute()))
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Menu {
+                if !relay.sims.isEmpty { SIMPicker(sims: relay.sims, selection: $subscription) }
+                Button("Copy number", systemImage: "doc.on.doc") { UIPasteboard.general.string = number }
+                if relay.canDial {
+                    Button("Call", systemImage: "phone.fill") { _ = relay.dial(number) }
+                        .disabled(relay.activeCall != nil || relay.ringingCall != nil || relay.pendingAnswer != nil)
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.title3)
+                    .frame(width: 40, height: 40)
+                    .background { BridgeGlass() }
+            }
+            .accessibilityLabel("Conversation options")
+
+            HStack(spacing: 8) {
+                TextField("Text Message · SMS", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .multilineTextAlignment(draft.isEmpty ? .trailing : .leading)
+                    .padding(.vertical, 8)
+                if !draft.isEmpty {
+                    Button("Send", systemImage: "arrow.up.circle.fill") {
+                        if relay.sendSMS(to: key, body: draft, subscription: subscription) {
+                            draft = ""
+                        } else {
+                            showError = true
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .disabled(!relay.connected || !relay.canSendSMS || relay.pendingSMS != nil)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background { BridgeGlass() }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 7)
+        .padding(.bottom, 6)
+    }
+
+    private func contactSheet(_ thread: MessageThread) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    BridgeAvatar(name: thread.name(in: relay.store),
+                                 data: relay.store.contactPhotos?[key], diameter: 72)
+                        .frame(maxWidth: .infinity)
+                    if !number.isEmpty { LabeledContent("Phone number", value: number).textSelection(.enabled) }
+                }
+                if relay.store.contacts.contains(where: { MessageThread.key($0.number) == key }) {
+                    Section {
+                        if relay.store.contactPhotos?[key] == nil {
+                            Button("Load Android contact photo", systemImage: "person.crop.circle") {
+                                relay.requestContactPhoto(key)
+                            }
+                            .disabled(!relay.connected)
+                        }
+                        if let result = relay.photoResult { Text(result).font(.footnote) }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background { BridgeCanvas() }
+            .navigationTitle(thread.name(in: relay.store))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showContact = false } }
+            }
+        }
+    }
+
+    private func dateHeadings(_ messages: [MessageRow]) -> Set<String> {
+        var dates = Set<String>()
+        var previous: Date?
+        for message in messages {
+            if previous.map({ message.date.timeIntervalSince($0) >= 1_800 }) ?? true {
+                dates.insert(message.id)
+            }
+            previous = message.date
+        }
+        return dates
     }
 }
 

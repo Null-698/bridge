@@ -8,8 +8,13 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.view.ViewGroup;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -33,11 +38,11 @@ public final class MainActivity extends Activity {
             acceptFile.setEnabled(RelayService.incomingFile() != null);
             wirelessAudioStatus.setText(RelayService.wirelessAudioReady() ? "Wireless debugging audio helper connected"
                     : wirelessAudio.isChecked() ? "Wireless debugging audio helper not connected" : "Wireless debugging audio off");
+            updateDashboard();
             handler.postDelayed(this, 700);
         }
     };
     private TextView status;
-    private TextView code;
     private Switch calls;
     private Switch sms;
     private Switch contacts;
@@ -54,49 +59,317 @@ public final class MainActivity extends Activity {
     private Switch callerID;
     private Switch smsHistory;
 
+    private enum Page { HOME, FILES, SETTINGS }
+
+    private BridgeUi ui;
+    private final ArrayList<LinearLayout> pages = new ArrayList<>();
+    private final ArrayList<View> tabs = new ArrayList<>();
+    private Page page = Page.HOME;
+    private TextView connection;
+    private TextView connectionDetail;
+    private TextView relayStatus;
+    private TextView deviceTitle;
+    private View connectionDot;
+    private LinearLayout intro;
+    private TextView audioTile;
+    private TextView callsTile;
+    private TextView smsTile;
+    private TextView filesTile;
+    private Button startOnHome;
+    private View callsSection;
+    private View audioSection;
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        var page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(24), dp(24), dp(24), dp(32));
-        var scroll = new ScrollView(this);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            var bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+        ui = new BridgeUi(this);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().getInsetsController().setSystemBarsAppearance(ui.dark ? 0
+                        : WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+
+        var screen = new FrameLayout(this);
+        screen.setBackgroundColor(ui.background);
+        screen.addView(ui.glow(), new FrameLayout.LayoutParams(-1, -1));
+        var content = new FrameLayout(this);
+        screen.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        var footer = navigation();
+        var footerLayout = new FrameLayout.LayoutParams(-1, ui.dp(62), Gravity.BOTTOM);
+        content.addView(footer, footerLayout);
+
+        addPage(content, home());
+        addPage(content, fileTools());
+        addPage(content, settings());
+        footer.bringToFront();
+        screen.setOnApplyWindowInsetsListener((view, insets) -> {
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            content.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
-        scroll.addView(page);
-        setContentView(scroll);
+        setContentView(screen);
+        viewPage(state != null ? Page.valueOf(state.getString("page", Page.HOME.name())) : Page.HOME);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, () -> {
+            if (page == Page.HOME) finish();
+            else viewPage(Page.HOME);
+        });
+    }
 
-        TextView title = text("Bridge", 38);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        page.addView(title);
-        status = text("", 17);
-        page.addView(status);
-        page.addView(text(getString(R.string.pair_title), 22));
-        page.addView(text("Enter this key in Bridge on your iPhone, then choose Bridge in Apple’s accessory picker. Keep this key private.", 16));
-        code = text(RelayState.pairingCode(this), 16);
-        code.setTypeface(Typeface.MONOSPACE);
-        code.setTextIsSelectable(true);
-        if (android.os.Build.VERSION.SDK_INT >= 33) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        page.addView(code);
-        button(page, getString(R.string.show_qr), this::showPairingQR);
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("page", page.name());
+    }
 
-        page.addView(text("Allow your paired iPhone to receive", 21));
-        calls = toggle(page, getString(R.string.call_alerts), "calls", true);
-        sms = toggle(page, getString(R.string.incoming_sms), "sms", false);
-        contacts = toggle(page, "Contacts when requested", "contacts", false);
-        callerID = toggle(page, "Caller ID for Android calls", "callerID", false);
-        callHistory = toggle(page, "Call history when requested", "callHistory", false);
-        smsHistory = toggle(page, "SMS history when requested", "smsHistory", false);
-        deviceStatus = toggle(page, "Battery, carrier and signal", "deviceStatus", false);
-        page.addView(text("Allow actions from your paired iPhone", 21));
-        remoteRing = toggle(page, "Find this Android phone by ringing it", "remoteRing", false);
-        ussd = toggle(page, "Send carrier USSD requests", "ussd", false);
-        answer = toggle(page, "Answer and end calls on Android", "answer", false);
-        dial = toggle(page, "Place voice calls from this Android phone", "dial", false);
-        button(page, "Enable hold and call waiting", this::requestPhoneRole);
-        rootAudio = toggle(page, "Route active call audio to iPhone using root", "rootAudio", false);
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (page == Page.HOME) super.onBackPressed();
+        else viewPage(Page.HOME);
+    }
+
+    private void addPage(FrameLayout body, LinearLayout contents) {
+        var scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        contents.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(96));
+        scroll.addView(contents, new FrameLayout.LayoutParams(-1, -2));
+        body.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        pages.add(contents);
+    }
+
+    private void viewPage(Page destination) {
+        page = destination;
+        for (int i = 0; i < pages.size(); i++) {
+            boolean selected = i == destination.ordinal();
+            ((View) pages.get(i).getParent()).setVisibility(selected ? View.VISIBLE : View.GONE);
+            var tab = (LinearLayout) tabs.get(i);
+            tab.setSelected(selected);
+            tab.setBackground(selected ? ui.shape(ui.brandTint, 22) : null);
+            var icon = (ImageView) tab.getChildAt(0);
+            var label = (TextView) tab.getChildAt(1);
+            int tint = selected ? ui.accent : ui.muted;
+            icon.setImageTintList(android.content.res.ColorStateList.valueOf(tint));
+            label.setTextColor(tint);
+        }
+    }
+
+    private LinearLayout navigation() {
+        var footer = ui.row();
+        footer.setPaddingRelative(ui.dp(18), 0, ui.dp(18), 0);
+        footer.setClipChildren(false);
+        var bar = ui.row();
+        var pill = ui.shape(ui.surface, 30);
+        pill.setStroke(ui.dp(1), BridgeUi.alpha(ui.text, 0.06f));
+        bar.setBackground(pill);
+        bar.setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5));
+        bar.setElevation(ui.dp(6));
+        footer.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+        addTab(bar, "Home", R.drawable.bridge_home, Page.HOME);
+        addTab(bar, getString(R.string.files), R.drawable.bridge_files, Page.FILES);
+        addTab(bar, "Settings", R.drawable.bridge_settings, Page.SETTINGS);
+        var qr = ui.iconBubble(R.drawable.bridge_qr, ui.primary, Color.WHITE, 62, 24);
+        qr.setBackground(ui.ripple(ui.brandGradient(100), 100, Color.WHITE));
+        qr.setFocusable(true);
+        qr.setContentDescription(getString(R.string.show_qr));
+        qr.setOnClickListener(view -> openPairing());
+        var qrLayout = new LinearLayout.LayoutParams(ui.dp(62), ui.dp(62));
+        qrLayout.setMarginStart(ui.dp(10));
+        footer.addView(qr, qrLayout);
+        return footer;
+    }
+
+    private void addTab(LinearLayout bar, String caption, int icon, Page destination) {
+        var tab = ui.column();
+        tab.setGravity(Gravity.CENTER);
+        tab.addView(ui.icon(icon, ui.muted), new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+        var label = ui.label(caption, 11, ui.muted, 500);
+        label.setMaxLines(1);
+        var labelLayout = new LinearLayout.LayoutParams(-2, -2);
+        labelLayout.topMargin = ui.dp(2);
+        tab.addView(label, labelLayout);
+        tab.setContentDescription(caption);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        tab.setFocusable(true);
+        tab.setOnClickListener(view -> viewPage(destination));
+        bar.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+        tabs.add(tab);
+    }
+
+    private LinearLayout home() {
+        var address = ui.column();
+        address.addView(header());
+        intro = ui.column();
+        intro.setPaddingRelative(ui.dp(4), 0, ui.dp(4), 0);
+        intro.addView(ui.title("Set up this phone", 28));
+        ui.add(intro, ui.body("A few one-time steps. Then you pair your iPhone and leave this phone in your bag."), 6);
+        ui.add(address, intro, 20);
+        ui.add(address, deviceCard(), 22);
+
+        var call = tile("Calls", R.drawable.bridge_call, ui.green, () -> openSettings(callsSection));
+        callsTile = call.detail();
+        var messages = tile("SMS", R.drawable.bridge_chat, ui.violet, () -> openSettings(callsSection));
+        smsTile = messages.detail();
+        tileRow(address, call.view(), messages.view());
+        var audio = tile("Call Audio", R.drawable.bridge_bluetooth, ui.primary, () -> openSettings(audioSection));
+        audioTile = audio.detail();
+        var transfer = tile(getString(R.string.files), R.drawable.bridge_folder, ui.accent, () -> viewPage(Page.FILES));
+        filesTile = transfer.detail();
+        tileRow(address, audio.view(), transfer.view());
+
+        var setup = ui.card(14);
+        setup.addView(linkRow("Permissions", "Choose what to share", R.drawable.bridge_shield, () -> openSettings(callsSection)));
+        setup.addView(linkRow(getString(R.string.pair_title), "Show the pairing code", R.drawable.bridge_iphone, this::openPairing));
+        setup.addView(linkRow("Call audio", "Root or Wireless debugging", R.drawable.bridge_bluetooth, () -> openSettings(audioSection)));
+        ui.add(address, setup, 14);
+
+        status = ui.body("");
+        status.setVisibility(View.GONE);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(address, status, 10);
+        return address;
+    }
+
+    private LinearLayout header() {
+        var header = ui.row();
+        header.setPaddingRelative(ui.dp(4), 0, ui.dp(4), 0);
+        var mark = new ImageView(this);
+        mark.setImageResource(R.drawable.bridge_brand);
+        mark.setBackground(ui.shape(ui.primary, 12));
+        mark.setClipToOutline(true);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(mark, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        var label = ui.column();
+        label.addView(ui.title("Bridge", 24));
+        ui.add(label, ui.label("This phone’s SIM, on your iPhone", 13.5f, ui.muted, 400), 2);
+        var labelLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        labelLayout.setMarginStart(ui.dp(14));
+        labelLayout.setMarginEnd(ui.dp(8));
+        header.addView(label, labelLayout);
+        header.addView(ui.iconButton(R.drawable.bridge_help, "Guide", this::showGuide),
+                new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        return header;
+    }
+
+    private LinearLayout deviceCard() {
+        var device = ui.card(20);
+        var line = ui.row();
+        line.addView(ui.iconBubble(R.drawable.bridge_iphone, ui.brandTint, ui.accent, 48, 24));
+        var text = ui.column();
+        deviceTitle = ui.title(getString(R.string.pair_title), 17);
+        text.addView(deviceTitle);
+        var state = ui.row();
+        connectionDot = new View(this);
+        var dotLayout = new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8));
+        dotLayout.setMarginEnd(ui.dp(5));
+        state.addView(connectionDot, dotLayout);
+        connection = ui.label("", 13, ui.muted, 500);
+        state.addView(connection);
+        ui.add(text, state, 4);
+        var caption = new LinearLayout.LayoutParams(0, -2, 1);
+        caption.setMarginStart(ui.dp(12));
+        line.addView(text, caption);
+        device.addView(line);
+        connectionDetail = ui.body("");
+        ui.add(device, connectionDetail, 12);
+        startOnHome = action(device, "Start", BridgeUi.Action.PRIMARY, this::primaryAction);
+        return device;
+    }
+
+    private Tile tile(String title, int icon, int color, Runnable onClick) {
+        var panel = ui.row();
+        panel.setPaddingRelative(ui.dp(12), ui.dp(12), ui.dp(10), ui.dp(12));
+        panel.setMinimumHeight(ui.dp(72));
+        panel.setBackground(ui.ripple(ui.tileShape(), 22, ui.text));
+        panel.setFocusable(true);
+        panel.setOnClickListener(view -> onClick.run());
+        panel.addView(ui.iconBubble(icon, color == ui.accent && ui.dark ? ui.primary : color, Color.WHITE, 40, 20));
+        var text = ui.column();
+        text.addView(ui.label(title, 15, ui.text, 500));
+        var detail = ui.label("", 12.5f, ui.muted, 500);
+        ui.add(text, detail, 2);
+        var caption = new LinearLayout.LayoutParams(0, -2, 1);
+        caption.setMarginStart(ui.dp(10));
+        panel.addView(text, caption);
+        return new Tile(panel, detail);
+    }
+
+    private void tileRow(LinearLayout page, View first, View second) {
+        var config = getResources().getConfiguration();
+        if (config.screenWidthDp < 360 || config.fontScale > 1.25f) {
+            ui.add(page, first, 12);
+            ui.add(page, second, 12);
+            return;
+        }
+        var row = ui.row();
+        row.addView(first, new LinearLayout.LayoutParams(0, -1, 1));
+        var secondLayout = new LinearLayout.LayoutParams(0, -1, 1);
+        secondLayout.setMarginStart(ui.dp(12));
+        row.addView(second, secondLayout);
+        ui.add(page, row, 12);
+    }
+
+    private LinearLayout linkRow(String title, String subtitle, int icon, Runnable callback) {
+        var row = ui.row();
+        row.setMinimumHeight(ui.dp(54));
+        row.setPaddingRelative(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
+        row.setBackground(ui.ripple(ui.shape(Color.TRANSPARENT, 13), 13, ui.text));
+        row.setFocusable(true);
+        row.setOnClickListener(view -> callback.run());
+        row.addView(ui.iconBubble(icon, ui.surface, ui.accent, 36, 20));
+        var text = ui.column();
+        text.addView(ui.label(title, 15, ui.text, 500));
+        ui.add(text, ui.label(subtitle, 12.5f, ui.muted, 400), 2);
+        var layout = new LinearLayout.LayoutParams(0, -2, 1);
+        layout.setMarginStart(ui.dp(10));
+        row.addView(text, layout);
+        row.addView(ui.icon(R.drawable.bridge_chevron, ui.muted), new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
+        return row;
+    }
+
+    private LinearLayout fileTools() {
+        var page = ui.column();
+        page.addView(pageHeader(getString(R.string.files)));
+        var transfers = section(page, "File transfer");
+        fileStatus = ui.body("");
+        ui.add(transfers, fileStatus, 8);
+        action(transfers, getString(R.string.file_iphone), BridgeUi.Action.PRIMARY, this::pickFile);
+        acceptFile = action(transfers, getString(R.string.accept), BridgeUi.Action.SECONDARY, () -> RelayService.acceptFile(true));
+        action(transfers, getString(R.string.file_cancel), BridgeUi.Action.QUIET, () -> RelayService.acceptFile(false));
+        var hotspot = section(page, getString(R.string.hotspot));
+        hotspotStatus = ui.body("");
+        ui.add(hotspot, hotspotStatus, 8);
+        action(hotspot, getString(R.string.hotspot_start), BridgeUi.Action.PRIMARY, this::startHotspot);
+        action(hotspot, getString(R.string.hotspot_stop), BridgeUi.Action.SECONDARY, () -> RelayService.setHotspot(false));
+        return page;
+    }
+
+    private LinearLayout settings() {
+        var page = ui.column();
+        page.addView(pageHeader("Settings"));
+        var connection = section(page, getString(R.string.pair_title));
+        connection.addView(linkRow("Pairing code", "Use the code shown on this phone", R.drawable.bridge_qr, this::openPairing));
+        action(connection, getString(R.string.reset_pairing), BridgeUi.Action.QUIET, this::resetPairing);
+        var share = section(page, "Permissions");
+        callsSection = share;
+        calls = toggle(share, getString(R.string.call_alerts), "calls", true);
+        sms = toggle(share, getString(R.string.incoming_sms), "sms", false);
+        contacts = toggle(share, "Contacts when requested", "contacts", false);
+        callerID = toggle(share, "Caller ID for Android calls", "callerID", false);
+        callHistory = toggle(share, "Call history when requested", "callHistory", false);
+        smsHistory = toggle(share, "SMS history when requested", "smsHistory", false);
+        deviceStatus = toggle(share, "Battery, carrier and signal", "deviceStatus", false);
+        var actions = section(page, "iPhone controls");
+        answer = toggle(actions, "Answer and end calls on Android", "answer", false);
+        dial = toggle(actions, "Place voice calls from this Android phone", "dial", false);
+        sendSms = toggle(actions, "Send SMS using this Android phone’s SIM", "sendSms", false);
+        remoteRing = toggle(actions, "Find this Android phone by ringing it", "remoteRing", false);
+        ussd = toggle(actions, "Send carrier USSD requests", "ussd", false);
+        files = toggle(actions, "Transfer files over Wi-Fi", "files", false);
+        action(actions, "Enable hold and call waiting", BridgeUi.Action.SECONDARY, this::requestPhoneRole);
+
+        var audio = section(page, "Call audio");
+        audioSection = audio;
+        rootAudio = toggle(audio, "Route active call audio using root", "rootAudio", false);
         rootAudio.setOnCheckedChangeListener((view, checked) -> {
             if (!checked) return;
             new AlertDialog.Builder(this)
@@ -107,70 +380,129 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Enable", null)
                     .show();
         });
-        wirelessAudio = toggle(page, "Route active call audio using Wireless debugging", "wirelessAudio", false);
-        wirelessAudioStatus = text("", 15);
-        page.addView(wirelessAudioStatus);
-        button(page, "Show Wireless debugging setup", this::showWirelessAudioSetup);
-        files = toggle(page, "Transfer files over Wi-Fi", "files", false);
-        sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
-        button(page, getString(R.string.start_relay), () -> {
-            updateSettings();
-            ArrayList<String> permissions = new ArrayList<>();
-            require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
-            require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
-            require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || wirelessAudio.isChecked() || dial.isChecked() || callerID.isChecked()
-                    || files.isChecked() || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
-                require(permissions, Manifest.permission.READ_PHONE_STATE);
-            }
-            if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
-            if (dial.isChecked() || ussd.isChecked()) require(permissions, Manifest.permission.CALL_PHONE);
-            if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
-            if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
-            if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
-            if (callHistory.isChecked() || callerID.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
-            if (smsHistory.isChecked()) require(permissions, Manifest.permission.READ_SMS);
-            if (permissions.isEmpty()) startRelay();
-            else requestPermissions(permissions.toArray(new String[0]), ACCESS);
-        });
-        button(page, getString(R.string.stop_relay), () -> {
-            stopRelay();
-            status.setText("Relay stopped");
-        });
-        page.addView(text(getString(R.string.files), 22));
-        fileStatus = text("", 16);
-        page.addView(fileStatus);
-        button(page, getString(R.string.file_iphone), () -> {
-            if (!RelayService.isRunning() || !FileRelay.enabled(this)) {
-                new AlertDialog.Builder(this).setMessage("Enable file transfers and start the relay first.").setPositiveButton(getString(R.string.ok), null).show();
-                return;
-            }
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
-                    .addCategory(Intent.CATEGORY_OPENABLE), FILE);
-        });
-        acceptFile = button(page, getString(R.string.accept), () -> RelayService.acceptFile(true));
-        button(page, getString(R.string.file_cancel), () -> RelayService.acceptFile(false));
-        page.addView(text(getString(R.string.hotspot), 22));
-        hotspotStatus = text("", 16);
-        page.addView(hotspotStatus);
-        button(page, getString(R.string.hotspot_start), () -> {
-            if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
-                RelayService.setHotspot(true);
-            } else {
-                requestPermissions(new String[] {Manifest.permission.NEARBY_WIFI_DEVICES}, HOTSPOT);
-            }
-        });
-        button(page, getString(R.string.hotspot_stop), () -> RelayService.setHotspot(false));
-        button(page, getString(R.string.reset_pairing), () -> new AlertDialog.Builder(this)
+        wirelessAudio = toggle(audio, "Route active call audio using Wireless debugging", "wirelessAudio", false);
+        wirelessAudioStatus = ui.body("");
+        ui.add(audio, wirelessAudioStatus, 6);
+        action(audio, "Show Wireless debugging setup", BridgeUi.Action.SECONDARY, this::showWirelessAudioSetup);
+        var relay = section(page, "Relay");
+        relayStatus = ui.body("");
+        relayStatus.setVisibility(View.GONE);
+        relayStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(relay, relayStatus, 8);
+        action(relay, getString(R.string.start_relay), BridgeUi.Action.PRIMARY, this::applyRelaySettings);
+        action(relay, getString(R.string.stop_relay), BridgeUi.Action.DESTRUCTIVE, this::haltRelay);
+        return page;
+    }
+
+    private LinearLayout pageHeader(String title) {
+        var header = ui.row();
+        header.addView(ui.iconButton(R.drawable.bridge_back, "Back", () -> viewPage(Page.HOME)),
+                new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        var text = ui.title(title, 26);
+        var layout = new LinearLayout.LayoutParams(0, -2, 1);
+        layout.setMarginStart(ui.dp(14));
+        header.addView(text, layout);
+        return header;
+    }
+
+    private LinearLayout section(LinearLayout page, String title) {
+        var card = ui.card(18);
+        card.addView(ui.title(title, 17));
+        ui.add(page, card, 14);
+        return card;
+    }
+
+    private void openSettings(View anchor) {
+        viewPage(Page.SETTINGS);
+        var settings = pages.get(Page.SETTINGS.ordinal());
+        var scroll = (ScrollView) settings.getParent();
+        scroll.post(() -> scroll.smoothScrollTo(0, anchor.getTop()));
+    }
+
+    private void showGuide() {
+        new AlertDialog.Builder(this).setTitle("Set up this phone")
+                .setItems(new String[] {"Permissions", getString(R.string.pair_title), "Call audio"}, (dialog, selection) -> {
+                    switch (selection) {
+                        case 0 -> openSettings(callsSection);
+                        case 1 -> openPairing();
+                        case 2 -> openSettings(audioSection);
+                    }
+                })
+                .setNegativeButton(getString(R.string.done), null).show();
+    }
+
+    private void resetPairing() {
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.reset_pairing))
                 .setMessage("This disconnects the paired iPhone and clears pending alerts and messages.")
                 .setNegativeButton(getString(R.string.cancel), null)
                 .setPositiveButton("Reset", (dialog, which) -> {
                     stopRelay();
                     RelayState.forgetPhone(this);
-                    code.setText(RelayState.pairingCode(this));
-                    status.setText("Pairing key reset. Start the relay to pair again.");
-                }).show());
+                    RelayState.preferences(this).edit().remove("uiSetupComplete").apply();
+                    showStatus("Pairing key reset. Start the relay to pair again.");
+                }).show();
     }
+
+    private void startHotspot() {
+        if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
+            RelayService.setHotspot(true);
+        } else {
+            requestPermissions(new String[] {Manifest.permission.NEARBY_WIFI_DEVICES}, HOTSPOT);
+        }
+    }
+
+    private void pickFile() {
+        if (!RelayService.isRunning() || !FileRelay.enabled(this)) {
+            new AlertDialog.Builder(this).setMessage("Enable file transfers and start the relay first.")
+                    .setPositiveButton(getString(R.string.ok), null).show();
+            return;
+        }
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE), FILE);
+    }
+
+    private void primaryAction() {
+        if (RelayService.hasAuthenticatedPeer()) {
+            openSettings(callsSection);
+        } else if (RelayService.isRunning()) {
+            openPairing();
+        } else {
+            applyRelaySettings();
+        }
+    }
+
+    private void openPairing() {
+        showPairingQR();
+    }
+
+    private void applyRelaySettings() {
+        updateSettings();
+        var permissions = new ArrayList<String>();
+        require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
+        require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
+        require(permissions, Manifest.permission.POST_NOTIFICATIONS);
+        if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || wirelessAudio.isChecked() || dial.isChecked()
+                || callerID.isChecked() || files.isChecked() || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
+            require(permissions, Manifest.permission.READ_PHONE_STATE);
+        }
+        if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
+        if (dial.isChecked() || ussd.isChecked()) require(permissions, Manifest.permission.CALL_PHONE);
+        if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
+        if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
+        if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
+        if (callHistory.isChecked() || callerID.isChecked()) require(permissions, Manifest.permission.READ_CALL_LOG);
+        if (smsHistory.isChecked()) require(permissions, Manifest.permission.READ_SMS);
+        if (permissions.isEmpty()) startRelay();
+        else requestPermissions(permissions.toArray(new String[0]), ACCESS);
+    }
+
+    private void haltRelay() {
+        stopRelay();
+        showStatus("Relay stopped");
+    }
+
+    private record Tile(LinearLayout view, TextView detail) { }
 
     private void showWirelessAudioSetup() {
         String command = RelayService.wirelessAudioCommand();
@@ -203,11 +535,11 @@ public final class MainActivity extends Activity {
         var roles = getSystemService(android.app.role.RoleManager.class);
         String role = android.app.role.RoleManager.ROLE_DIALER;
         if (roles == null || !roles.isRoleAvailable(role)) {
-            status.setText("Android doesn't offer the default Phone app role.");
+            showStatus("Android doesn't offer the default Phone app role.");
             return;
         }
         if (roles.isRoleHeld(role)) {
-            status.setText("Bridge is the default Phone app. Enable Answer and end calls, then update the relay.");
+            showStatus("Bridge is the default Phone app. Enable Answer and end calls, then update the relay.");
             return;
         }
         new AlertDialog.Builder(this).setTitle("Use Bridge as Android’s Phone app?")
@@ -218,11 +550,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showPairingQR() {
+        String key = RelayState.pairingCode(this);
+        var content = ui.column();
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(24), dp(8), dp(24), dp(12));
+        var instruction = ui.body("Open Bridge on your iPhone, then scan this code or enter the pairing key.");
+        instruction.setGravity(Gravity.CENTER);
+        ui.add(content, instruction, 0);
         try {
             var writer = new com.google.zxing.qrcode.QRCodeWriter();
             int side = 320;
-            var matrix = writer.encode("bridge-pair:" + RelayState.pairingCode(this),
-                    com.google.zxing.BarcodeFormat.QR_CODE, side, side);
+            var matrix = writer.encode("bridge-pair:" + key, com.google.zxing.BarcodeFormat.QR_CODE, side, side);
             int[] pixels = new int[side * side];
             for (int row = 0; row < side; row++) {
                 for (int column = 0; column < side; column++) {
@@ -233,20 +571,43 @@ public final class MainActivity extends Activity {
             image.setContentDescription("Bridge pairing QR code");
             image.setImageBitmap(android.graphics.Bitmap.createBitmap(pixels, side, side, android.graphics.Bitmap.Config.ARGB_8888));
             image.setAdjustViewBounds(true);
-            var dialog = new AlertDialog.Builder(this).setTitle("Scan from Bridge on iPhone")
-                    .setView(image).setPositiveButton(getString(R.string.done), null).create();
-            if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-            dialog.show();
+            var imageLayout = new LinearLayout.LayoutParams(-1, -2);
+            imageLayout.topMargin = dp(14);
+            image.setMaxHeight(dp(205));
+            content.addView(image, imageLayout);
         } catch (com.google.zxing.WriterException error) {
-            status.setText("Couldn’t show the pairing QR code. Enter the pairing key on your iPhone.");
+            instruction.setText("Enter this pairing key in Bridge on your iPhone.");
         }
+        var code = ui.label(key, 15, ui.accent, 500);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        code.setGravity(Gravity.CENTER);
+        code.setTextDirection(View.TEXT_DIRECTION_LTR);
+        code.setPadding(dp(12), dp(14), dp(12), dp(14));
+        code.setBackground(ui.shape(ui.brandTint, 14));
+        ui.add(content, code, 14);
+        boolean running = RelayService.isRunning();
+        if (!running) {
+            var waiting = ui.body("Start the relay so your iPhone can find this phone.");
+            waiting.setGravity(Gravity.CENTER);
+            ui.add(content, waiting, 12);
+        }
+        var scroll = new ScrollView(this);
+        scroll.addView(content);
+        var builder = new AlertDialog.Builder(this).setTitle(getString(R.string.pair_title)).setView(scroll);
+        if (running) builder.setPositiveButton(getString(R.string.done), null);
+        else builder.setNegativeButton(getString(R.string.cancel), null)
+                .setPositiveButton("Start", (dialog, which) -> applyRelaySettings());
+        var dialog = builder.create();
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     @Override protected void onResume() {
         super.onResume();
         handler.post(updateFileStatus);
         var settings = RelayState.preferences(this);
-        status.setText(RelayService.isRunning() ? "Relay running" : settings.getString("error", "Relay stopped"));
+        showStatus(settings.getString("error", ""));
     }
 
     @Override protected void onPause() {
@@ -259,7 +620,7 @@ public final class MainActivity extends Activity {
         if (request == FILE && result == RESULT_OK && data != null) RelayService.offerFile(data.getData());
         if (request == PHONE_ROLE && result == RESULT_OK) {
             answer.setChecked(true);
-            status.setText("Bridge is the default Phone app. Tap Start or update relay to enable remote controls.");
+            showStatus("Bridge is the default Phone app. Tap Start or update relay to enable remote controls.");
         }
     }
 
@@ -284,16 +645,15 @@ public final class MainActivity extends Activity {
     private void startRelay() {
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            status.setText("Nearby devices permission is required.");
+            showStatus("Nearby devices permission is required.");
             return;
         }
         RelayState.preferences(this).edit().putBoolean("running", true).remove("error").commit();
         var service = new Intent(this, RelayService.class);
         stopService(service);
         startForegroundService(service);
-        status.setText("Starting the relay…");
-        status.postDelayed(() -> status.setText(RelayService.isRunning() ? "Relay running"
-                : RelayState.preferences(this).getString("error", "Relay stopped")), 800);
+        showStatus("Starting the relay…");
+        status.postDelayed(() -> showStatus(RelayState.preferences(this).getString("error", "")), 800);
     }
 
     private void stopRelay() {
@@ -308,30 +668,69 @@ public final class MainActivity extends Activity {
     private Switch toggle(LinearLayout layout, String label, String name, boolean defaultValue) {
         var toggle = new Switch(this);
         toggle.setText(label);
-        toggle.setTextSize(16);
-        toggle.setMinHeight(dp(48));
+        toggle.setTextColor(ui.text);
+        toggle.setTextSize(15);
+        toggle.setSwitchPadding(ui.dp(16));
+        toggle.setPadding(0, ui.dp(9), 0, ui.dp(9));
+        toggle.setMinHeight(ui.dp(48));
         toggle.setChecked(RelayState.preferences(this).getBoolean(name, defaultValue));
-        layout.addView(toggle);
+        ui.add(layout, toggle, 0);
         return toggle;
     }
 
-    private Button button(LinearLayout layout, String label, Runnable action) {
-        var button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setOnClickListener(view -> action.run());
-        layout.addView(button, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+    private Button action(LinearLayout layout, String caption, BridgeUi.Action style, Runnable callback) {
+        var button = ui.button(caption, style, callback);
+        ui.add(layout, button, 10);
         return button;
     }
 
     private TextView text(String label, int size) {
-        var view = new TextView(this);
-        view.setText(label);
-        view.setTextSize(size);
-        view.setTextColor(Color.rgb(21, 46, 38));
-        view.setPadding(0, dp(8), 0, dp(8));
-        return view;
+        return ui.label(label, size, ui.text, 400);
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return ui.dp(value); }
+
+    private void showStatus(String message) {
+        status.setText(message);
+        relayStatus.setText(message);
+        status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        relayStatus.setVisibility(status.getVisibility());
+        updateDashboard();
+    }
+
+    private void updateDashboard() {
+        boolean running = RelayService.isRunning();
+        boolean connected = RelayService.hasAuthenticatedPeer();
+        var preferences = RelayState.preferences(this);
+        boolean finished = preferences.getBoolean("uiSetupComplete", false);
+        if (connected && !finished) {
+            preferences.edit().putBoolean("uiSetupComplete", true).apply();
+            finished = true;
+        }
+        intro.setVisibility(finished ? View.GONE : View.VISIBLE);
+        int tint = connected ? ui.green : running ? ui.accent : ui.muted;
+        setTextIfChanged(deviceTitle, finished ? "Paired iPhone" : getString(R.string.pair_title));
+        setTextIfChanged(connection, connected ? "Connected · Encrypted" : running ? "Waiting for iPhone" : "Stopped");
+        if (connection.getCurrentTextColor() != tint || connectionDot.getBackground() == null) {
+            connection.setTextColor(tint);
+            connectionDot.setBackground(ui.shape(tint, 4));
+        }
+        setTextIfChanged(connectionDetail, connected ? "Your calls and messages are available on your iPhone."
+                : running ? "Scan the pairing QR code in Bridge on your iPhone."
+                : "Start the relay to connect your iPhone over Bluetooth.");
+        setTextIfChanged(startOnHome, connected ? "Manage connection" : running ? getString(R.string.show_qr) : "Start");
+        setTextIfChanged(callsTile, featureState(running, preferences.getBoolean("calls", true)));
+        setTextIfChanged(smsTile, featureState(running, preferences.getBoolean("sms", false)));
+        boolean audioReady = preferences.getBoolean("rootAudio", false) || RelayService.wirelessAudioReady();
+        setTextIfChanged(audioTile, running ? (audioReady ? "Ready to try" : "Set up") : "Stopped");
+        setTextIfChanged(filesTile, featureState(running, preferences.getBoolean("files", false)));
+    }
+
+    private void setTextIfChanged(TextView label, String value) {
+        if (!android.text.TextUtils.equals(label.getText(), value)) label.setText(value);
+    }
+
+    private String featureState(boolean running, boolean enabled) {
+        return !running ? "Stopped" : enabled ? "On" : "Off";
+    }
 }

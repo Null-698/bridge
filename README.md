@@ -17,15 +17,15 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 
 ## Pair the phones
 
-1. Open Bridge on Android, select the updates to share, and start the relay. Grant Nearby devices access and the permissions for the enabled features.
-2. Open Bridge on your iPhone and scan the QR code shown on Android or enter the pairing key. On iOS 18 or later, choose **Bridge Android** in Apple’s accessory picker. On iOS 17, tap **Pair Android** while Bridge is in the foreground. Keep the key private.
-3. Enable iPhone alerts and try an incoming SMS or call. SMS notifications omit message previews unless you enable verification-code alerts. Open Bridge to view the saved event.
-4. Select **Sync Android contacts** on the iPhone after approving contact sharing on Android.
-5. Enable the Android permissions for the actions you want, then select **Start or update relay**. On iPhone, select **Answer on Android**, **Dial on Android**, or **New SMS**. Check the SMS send result in Bridge. Bridge shows when Android reports a successful send and when the carrier reports delivery.
+1. On Android, open Bridge’s **Settings**, choose what to share, and tap **Start or update relay**. Grant Nearby devices access and the permissions for the features you enabled.
+2. On Android, tap the QR button. On iPhone, open **Calls → Pair Android**, then scan the code or enter the pairing key. On iOS 18 or later, choose **Bridge Android** in Apple’s accessory picker. On iOS 17, tap **Pair Android** while Bridge is in the foreground.
+3. In the iPhone’s Connection screen, enable alerts and try an incoming SMS or call. SMS notifications show a message preview for verification codes when you enable that option.
+4. Use **Calls** and **Contacts** to sync Android history and contacts. The floating keypad places calls, and **Messages** opens conversations and the SMS composer. Bridge shows the send result and any carrier delivery receipt.
+5. Use **Settings → Manage Pairing** on iPhone to reconnect, change the pairing key, or forget Android.
 
 ## Hold and call waiting
 
-In Bridge on Android, tap **Enable hold and call waiting** and choose Bridge as the Phone app. Enable **Answer and end calls on Android**, then tap **Start or update relay**. Bridge uses Android Telecom to track individual calls. On iPhone, hold the active call, answer a waiting call, or resume a held call when the carrier and Android expose that action. Android’s default app can be changed back in **Settings → Apps → Default apps**.
+In Bridge’s Android **Settings**, tap **Enable hold and call waiting** and choose Bridge as the Phone app. Enable **Answer and end calls on Android**, then tap **Start or update relay**. Bridge uses Android Telecom to track individual calls. On iPhone, hold the active call, answer a waiting call, or resume a held call when the carrier and Android expose that action. Android’s default app can be changed back in **Settings → Apps → Default apps**.
 
 ## Two-way call audio
 
@@ -60,7 +60,7 @@ Android keeps up to 80 undelivered events. It removes an event from that queue a
 
 ## Files
 
-Enable **Transfer files over Wi-Fi** on Android and start or update the relay. Connect both phones to the same Wi-Fi network or start a local hotspot in Bridge on Android and join it on iPhone. Open Bridge on both devices. Choose a file on either phone and accept it on the other. Bridge authenticates the file transfer using the Bluetooth session and encrypts file data over Wi-Fi. Transfers support one file up to 50 MiB at a time and stop if a call starts when Android grants phone-state access. Android saves received files to Downloads. On iPhone, use the share button to save the received file to Files.
+Enable **Transfer files over Wi-Fi** on Android and start or update the relay. Connect both phones to the same Wi-Fi network or start a local hotspot in Bridge on Android and join it on iPhone. Open the **Files** tab on Android and **Settings → Files** on iPhone. Choose a file on either phone and accept it on the other. Bridge authenticates the file transfer using the Bluetooth session and encrypts file data over Wi-Fi. Transfers support one file up to 50 MiB at a time and stop if a call starts when Android grants phone-state access. Android saves received files to Downloads. On iPhone, use the share button to save the received file to Files.
 
 ## iPhone background delivery
 

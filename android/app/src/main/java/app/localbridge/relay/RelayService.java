@@ -81,7 +81,7 @@ public final class RelayService extends Service {
     private int chunkSize;
     private int cursor;
     private boolean subscribed;
-    private boolean authenticated;
+    private volatile boolean authenticated;
     private TelephonyManager telephony;
     private CallWatcher calls;
     private boolean listeningForCalls;
@@ -166,6 +166,11 @@ public final class RelayService extends Service {
 
     static boolean isRunning() {
         return instance != null;
+    }
+
+    static boolean hasAuthenticatedPeer() {
+        var relay = instance;
+        return relay != null && relay.authenticated;
     }
 
     @Override

@@ -295,35 +295,100 @@ private struct FilePipe {
 struct FileDeskView: View {
     let desk: FileDesk
     let enabled: Bool
+    @Environment(\.colorScheme) private var scheme
     @State private var selecting = false
 
     var body: some View {
-        Form {
-            Section("Direct Wi-Fi transfer") {
-                Text(desk.status)
-                if let progress = desk.progress { ProgressView(value: progress) }
-                if desk.awaitingConsent, let offer = desk.current {
-                    LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))
-                    Button("Accept file", systemImage: "arrow.down.circle", action: desk.accept)
+        ScrollView {
+            VStack(spacing: 22) {
+                VStack(spacing: 9) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 58, height: 58)
+                        .background(
+                            LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 20)
+                        )
+                        .accessibilityHidden(true)
+                    Text("Move Photos and Files")
+                        .font(.title2.bold())
+                    Text("Between this iPhone and your Android phone")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Label("Over Wi-Fi · Encrypted", systemImage: "lock.shield.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BridgePalette.accent(scheme))
+                        .padding(.vertical, 6).padding(.horizontal, 11)
+                        .background(BridgePalette.accent(scheme).opacity(0.14), in: Capsule())
                 }
-                if desk.current != nil {
-                    Button("Cancel transfer", role: .destructive, action: desk.cancel)
-                } else {
-                    Button("Choose file to send", systemImage: "folder", action: { selecting = true })
-                        .disabled(!enabled)
-                }
-                if !enabled { Text("Connect to Android and enable file transfers in Bridge on that phone.").font(.footnote) }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(22)
+                .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 26))
+
+                transferCard
+                if let received = desk.received { receivedCard(received) }
             }
-            if let received = desk.received {
-                Section("Received file") {
-                    ShareLink(item: received) { Label(received.lastPathComponent, systemImage: "square.and.arrow.up") }
-                    Button("Remove local copy", role: .destructive, action: desk.deleteReceived)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 610)
+            .frame(maxWidth: .infinity)
         }
+        .background { BridgeCanvas() }
         .navigationTitle("Files")
+        .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $selecting, allowedContentTypes: [.item]) { result in
             if case let .success(url) = result { desk.offer(url) }
         }
+    }
+
+    private var transferCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(desk.status, systemImage: desk.awaitingConsent ? "arrow.down.circle" : "wifi")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            if let progress = desk.progress {
+                ProgressView(value: progress)
+                    .tint(BridgePalette.accent(scheme))
+            }
+            if desk.awaitingConsent, let offer = desk.current {
+                LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))
+                    .font(.subheadline)
+                Button("Accept file", systemImage: "arrow.down.circle", action: desk.accept)
+                    .buttonStyle(.borderedProminent)
+            }
+            if desk.current != nil {
+                Button("Cancel transfer", role: .destructive, action: desk.cancel)
+                    .buttonStyle(.bordered)
+            } else {
+                Button("Send to Android", systemImage: "square.and.arrow.up") { selecting = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!enabled)
+            }
+            if !enabled {
+                Text("Connect to Android and enable file transfers in Bridge there.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 24))
+        .tint(BridgePalette.accent(scheme))
+    }
+
+    private func receivedCard(_ file: URL) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Received file").font(.headline)
+            ShareLink(item: file) {
+                Label(file.lastPathComponent, systemImage: "square.and.arrow.up")
+                    .lineLimit(2)
+            }
+            Text("Tap the file to save it to Files or share it.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("Remove local copy", role: .destructive, action: desk.deleteReceived)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(BridgePalette.panel(scheme), in: RoundedRectangle(cornerRadius: 24))
     }
 }

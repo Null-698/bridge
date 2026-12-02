@@ -22,6 +22,8 @@
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Bridge pairs with your Android phone to receive its calls, messages, and contacts.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>Save a number from Bridge to your iPhone contacts.</string>
     <key>NSCameraUsageDescription</key>
     <string>Bridge scans the pairing code displayed on your Android phone.</string>
     <key>NSFaceIDUsageDescription</key>

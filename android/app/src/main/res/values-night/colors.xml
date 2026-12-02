@@ -1,0 +1,19 @@
+<resources>
+    <color name="bridge_background">#0E1018</color>
+    <color name="bridge_card">#161924</color>
+    <color name="bridge_surface">#1E2230</color>
+    <color name="bridge_ink">#F3F4F8</color>
+    <color name="bridge_muted">#9196A8</color>
+    <color name="bridge_border">#2A2E3D</color>
+    <color name="bridge_action">#AAB4FF</color>
+    <color name="bridge_primary">#5865F2</color>
+    <color name="bridge_violet">#7C5AE8</color>
+    <color name="bridge_glow">#6D7DFF</color>
+    <color name="bridge_brand_tint">#232848</color>
+    <color name="bridge_green">#5FE3B4</color>
+    <color name="bridge_green_tint">#14302A</color>
+    <color name="bridge_orange">#FFC56B</color>
+    <color name="bridge_orange_tint">#33291A</color>
+    <color name="bridge_red">#FF6B6B</color>
+    <color name="bridge_red_tint">#3A1C22</color>
+</resources>
