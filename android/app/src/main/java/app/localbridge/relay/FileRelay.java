@@ -15,14 +15,11 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.UUID;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -150,8 +147,8 @@ final class FileRelay {
         if (current != null && current.source != null && current.id.equalsIgnoreCase(id)) open(current);
     }
 
-    void stopForCall(String status, boolean notify) {
-        if (current != null) cancel(status, notify);
+    void stopForCall() {
+        if (current != null) cancel("File transfer stopped for an Android call.", true);
     }
 
     void cancelFromIPhone(String id) {
@@ -216,10 +213,13 @@ final class FileRelay {
                     socket.setSoTimeout(3000);
                     var input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
                     var output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
-                    if (read(input, key, "client", 0, 1)[0] != 1) continue;
+                    var challenge = new byte[16];
+                    RANDOM.nextBytes(challenge);
+                    write(output, key, "server-auth", 0, challenge, challenge.length);
+                    if (!Arrays.equals(challenge, read(input, key, "client-auth", 0, challenge.length))) continue;
                     authorized = true;
                     socket.setSoTimeout(15_000);
-                    write(output, key, "server", 0, new byte[] {1}, 1);
+                    write(output, key, "server-auth", 1, new byte[] {1}, 1);
                     if (transfer.source == null) receive(transfer, input, output, key);
                     else send(transfer, input, output, key);
                     success = true;
@@ -299,30 +299,18 @@ final class FileRelay {
         }
     }
 
-    private static Cipher cipher(int mode, byte[] key, byte[] nonce, String direction, int sequence)
-            throws GeneralSecurityException {
-        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
-        cipher.updateAAD(("bridge-file/1/" + direction + "/" + sequence).getBytes(StandardCharsets.UTF_8));
-        return cipher;
-    }
-
-    private static byte[] read(DataInputStream input, byte[] key, String direction, int sequence, int size)
+    private static byte[] read(DataInputStream input, byte[] key, String role, int sequence, int size)
             throws IOException, GeneralSecurityException {
-        var nonce = new byte[12];
-        input.readFully(nonce);
-        var body = new byte[size + 16];
-        input.readFully(body);
-        return cipher(Cipher.DECRYPT_MODE, key, nonce, direction, sequence).doFinal(body);
+        var record = new byte[size + FileCipher.OVERHEAD];
+        input.readFully(record);
+        return FileCipher.open(key, role, sequence, record);
     }
 
-    private static void write(DataOutputStream output, byte[] key, String direction, int sequence, byte[] bytes, int count)
+    private static void write(DataOutputStream output, byte[] key, String role, int sequence, byte[] bytes, int count)
             throws IOException, GeneralSecurityException {
         var nonce = new byte[12];
         RANDOM.nextBytes(nonce);
-        byte[] body = cipher(Cipher.ENCRYPT_MODE, key, nonce, direction, sequence).doFinal(bytes, 0, count);
-        output.write(nonce);
-        output.write(body);
+        output.write(FileCipher.seal(key, nonce, role, sequence, bytes, count));
         output.flush();
     }
 

@@ -238,8 +238,11 @@ final class FileDesk {
             }
             let pipe = FilePipe(connection: connection, key: SymmetricKey(data: key))
             do {
-                try await pipe.write(Data([1]), sequence: 0)
-                guard try await pipe.read(count: 1, sequence: 0) == Data([1]) else { throw FileFailure.incomplete }
+                let challenge = try await pipe.read(count: 16, sequence: 0, role: "server-auth")
+                try await pipe.write(challenge, sequence: 0, role: "client-auth")
+                guard try await pipe.read(count: 1, sequence: 1, role: "server-auth") == Data([1]) else {
+                    throw FileFailure.incomplete
+                }
                 timeout.cancel()
                 return pipe
             } catch {
@@ -265,11 +268,9 @@ private struct FilePipe {
             || (bytes[0] == 192 && bytes[1] == 168)
     }
 
-    func write(_ data: Data, sequence: Int) async throws {
+    func write(_ data: Data, sequence: Int, role: String = "client") async throws {
         try Task.checkCancellation()
-        let aad = Data("bridge-file/1/client/\(sequence)".utf8)
-        let encrypted = try AES.GCM.seal(data, using: key, authenticating: aad)
-        guard let bytes = encrypted.combined else { throw FileFailure.incomplete }
+        let bytes = try FileCipher.seal(data, key: key, role: role, sequence: sequence)
         try await withCheckedThrowingContinuation { (resume: CheckedContinuation<Void, Error>) in
             connection.send(content: bytes, completion: .contentProcessed { error in
                 if let error { resume.resume(throwing: error) } else { resume.resume() }
@@ -277,9 +278,9 @@ private struct FilePipe {
         }
     }
 
-    func read(count: Int, sequence: Int) async throws -> Data {
+    func read(count: Int, sequence: Int, role: String = "server") async throws -> Data {
         try Task.checkCancellation()
-        let length = count + 28
+        let length = count + FileCipher.overhead
         let bytes: Data = try await withCheckedThrowingContinuation { resume in
             connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
                 if let error { resume.resume(throwing: error) }
@@ -287,8 +288,7 @@ private struct FilePipe {
                 else { resume.resume(throwing: FileFailure.incomplete) }
             }
         }
-        let aad = Data("bridge-file/1/server/\(sequence)".utf8)
-        return try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: key, authenticating: aad)
+        return try FileCipher.open(bytes, key: key, role: role, sequence: sequence)
     }
 }
 

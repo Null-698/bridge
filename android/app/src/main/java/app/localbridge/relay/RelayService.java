@@ -899,7 +899,7 @@ public final class RelayService extends Service {
     private void handleCallState(int state, String number) {
         if (previousCallState == state) return;
         previousCallState = state;
-        if (state != TelephonyManager.CALL_STATE_IDLE) files.stopForCall("File transfer stopped for an Android call.", true);
+        if (state != TelephonyManager.CALL_STATE_IDLE) files.stopForCall();
         if (state == TelephonyManager.CALL_STATE_RINGING) {
             callWaiting = activeCall != null;
             incomingNumber = limit(number == null ? "" : number, 80);
