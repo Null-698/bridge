@@ -97,19 +97,19 @@ struct BridgeView: View {
                 .tag(item)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomNavigation
-        }
         .accessibilityHidden(keypadOpen)
         .allowsHitTesting(!keypadOpen)
         .overlay {
             if keypadOpen {
                 VStack(spacing: 0) {
                     if focusedCall != nil && !callScreen { resumeCallBar }
-                    BridgeDialPad(relay: relay, number: $keypadNumber) { keypadOpen = false }
+                    BridgeDialPad(relay: relay, number: $keypadNumber)
                 }
-                .background { BridgeCanvas() }
+                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [.top, .horizontal])
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            bottomNavigation
         }
         .tint(BridgePalette.accent)
         .sheet(item: $communicationSheet, onDismiss: showSystemRequest) { request in
@@ -169,29 +169,39 @@ struct BridgeView: View {
     }
 
     private var bottomNavigation: some View {
-        Group {
+        HStack(spacing: 10) {
             if #available(iOS 26, *) {
-                GlassEffectContainer(spacing: 10) {
-                    HStack(spacing: 10) {
-                        tabBar.glassEffect()
-                        keypadButton.glassEffect(.regular.interactive(), in: .circle)
-                    }
-                }
+                tabBar
+                keypadButton.glassEffect(.regular.tint(keypadTint).interactive(), in: .circle)
             } else {
-                HStack(spacing: 10) {
-                    tabBar.background(.regularMaterial, in: Capsule())
-                    keypadButton.background(.regularMaterial, in: Circle())
-                }
+                tabBar.background(.regularMaterial, in: Capsule())
+                keypadButton
+                    .background {
+                        Circle()
+                            .fill(.regularMaterial)
+                            .overlay { Circle().fill(keypadTint ?? .clear) }
+                    }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
     }
 
+    private var keypadTint: Color? {
+        keypadOpen ? BridgePalette.accent.opacity(0.18) : nil
+    }
+
     private var tabBar: some View {
-        NativeTabBar(selection: $tab)
-            .frame(maxWidth: .infinity)
-            .frame(height: 56)
+        NativeTabBar(selection: Binding(
+            get: { keypadOpen ? nil : tab },
+            set: { selection in
+                guard let selection else { return }
+                tab = selection
+                keypadOpen = false
+            }
+        ))
+        .frame(maxWidth: .infinity)
+        .frame(height: 56)
     }
 
     private var keypadButton: some View {
@@ -202,10 +212,11 @@ struct BridgeView: View {
             .frame(width: 56, height: 56)
             .contentShape(Circle())
             .buttonStyle(.plain)
+            .accessibilityAddTraits(keypadOpen ? .isSelected : [])
     }
 
     private struct NativeTabBar: UIViewRepresentable {
-        @Binding var selection: Tab
+        @Binding var selection: Tab?
 
         func makeCoordinator() -> Coordinator {
             Coordinator(selection: $selection)
@@ -234,9 +245,9 @@ struct BridgeView: View {
         }
 
         final class Coordinator: NSObject, UITabBarDelegate {
-            var selection: Binding<Tab>
+            var selection: Binding<Tab?>
 
-            init(selection: Binding<Tab>) {
+            init(selection: Binding<Tab?>) {
                 self.selection = selection
             }
 

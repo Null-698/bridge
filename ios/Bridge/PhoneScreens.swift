@@ -7,7 +7,6 @@ import UserNotifications
 struct BridgeDialPad: View {
     let relay: Relay
     @Binding var number: String
-    let onClose: () -> Void
     @State private var account: String?
     @State private var addingContact = false
     @State private var dialError: String?
@@ -99,8 +98,6 @@ struct BridgeDialPad: View {
 
     private var toolbar: some View {
         HStack(spacing: 12) {
-            Button("Done", action: onClose)
-                .frame(minHeight: 44)
             Spacer()
             if !relay.callAccounts.isEmpty {
                 Menu {
