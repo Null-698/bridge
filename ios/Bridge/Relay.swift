@@ -51,6 +51,10 @@ final class Relay: NSObject {
     private(set) var canFiles = false
     @ObservationIgnored lazy var files = FileDesk(relay: self)
     private(set) var canUssd = false
+    private(set) var hotspotName: String?
+    private(set) var hotspotPassword: String?
+    private(set) var photoResult: String?
+    @ObservationIgnored private var requestedPhoto: String?
     private(set) var deviceResult: String?
 
     @ObservationIgnored private var deviceRequest: String?
@@ -61,7 +65,23 @@ final class Relay: NSObject {
     @ObservationIgnored private var systemAudio = false
     @ObservationIgnored private var nativeCallFailures: Set<String> = []
 
-    @ObservationIgnored private let accessories = ASAccessorySession()
+    @ObservationIgnored private var accessorySession: AnyObject?
+    @ObservationIgnored private var legacyKey: String?
+    @ObservationIgnored private var skippedDevices: Set<UUID> = []
+    @ObservationIgnored private var pairingDeadline: Task<Void, Never>?
+
+    @available(iOS 18.0, *)
+    private var accessories: ASAccessorySession {
+        if let session = accessorySession as? ASAccessorySession { return session }
+        let session = ASAccessorySession()
+        accessorySession = session
+        return session
+    }
+
+    var usesSystemPicker: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var device: CBPeripheral?
     @ObservationIgnored private var writeCharacteristic: CBCharacteristic?
@@ -99,8 +119,12 @@ final class Relay: NSObject {
             paired = true
             prepareCentral()
         }
-        accessories.activate(on: .main) { [weak self] event in
-            MainActor.assumeIsolated { self?.accessoryEvent(event) }
+        if #available(iOS 18.0, *) {
+            accessories.activate(on: .main) { [weak self] event in
+                MainActor.assumeIsolated { self?.accessoryEvent(event) }
+            }
+        } else {
+            pickerReady = true
         }
     }
 
@@ -109,9 +133,18 @@ final class Relay: NSObject {
         let key = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         do {
             wire = try Wire(code: key)
-            try PairingKey.write(key)
         } catch {
             status = "Enter the 32-character pairing key shown in Bridge on Android."
+            return
+        }
+        guard #available(iOS 18.0, *) else {
+            startLegacyPairing(key)
+            return
+        }
+        do {
+            try PairingKey.write(key)
+        } catch {
+            status = "iPhone couldn’t save the pairing key."
             return
         }
         let descriptor = ASDiscoveryDescriptor()
@@ -127,6 +160,31 @@ final class Relay: NSObject {
         }
     }
 
+    private func startLegacyPairing(_ key: String) {
+        if let device { central?.cancelPeripheralConnection(device) }
+        device = nil
+        resetLink()
+        skippedDevices.removeAll()
+        legacyKey = key
+        suspendedForError = false
+        status = "Looking for a Bridge relay"
+        prepareCentral()
+        findApprovedDevice()
+        pairingDeadline?.cancel()
+        pairingDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self, legacyKey != nil else { return }
+            legacyKey = nil
+            wire = nil
+            central?.stopScan()
+            if let device { central?.cancelPeripheralConnection(device) }
+            device = nil
+            resetLink()
+            status = "Couldn’t verify an Android relay. Check the pairing key and try again."
+        }
+    }
+
+    @available(iOS 18.0, *)
     private func accessoryEvent(_ event: ASAccessoryEvent) {
         switch event.eventType {
         case .activated:
@@ -173,7 +231,7 @@ final class Relay: NSObject {
 
     func forget() async {
         let previous = approvedID
-        if let accessory = accessories.accessories.first(where: { $0.bluetoothIdentifier == previous }) {
+        if #available(iOS 18.0, *), let accessory = accessories.accessories.first(where: { $0.bluetoothIdentifier == previous }) {
             do {
                 try await accessories.removeAccessory(accessory)
             } catch {
@@ -186,6 +244,10 @@ final class Relay: NSObject {
 
     private func clearPairing() {
         retry?.cancel()
+        pairingDeadline?.cancel()
+        legacyKey = nil
+        skippedDevices.removeAll()
+        central?.stopScan()
         if let device { central?.cancelPeripheralConnection(device) }
         device = nil
         resetLink()
@@ -493,6 +555,18 @@ final class Relay: NSObject {
         _ = saveStore(next)
     }
 
+    func requestContactPhoto(_ number: String) {
+        guard connected, let number = Self.phoneNumber(number), send("contact_photo", number: number) else { return }
+        requestedPhoto = number
+        photoResult = "Requesting contact photo…"
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, requestedPhoto == number else { return }
+            requestedPhoto = nil
+            photoResult = "Check that Android allows contact sharing."
+        }
+    }
+
     func toggleFavorite(_ number: String) {
         let key = MessageThread.key(number)
         var next = store
@@ -524,6 +598,10 @@ final class Relay: NSObject {
 
     func refreshDevice() {
         if connected { send("device_status") }
+    }
+
+    func stopHotspot() {
+        if hotspotName != nil { send("hotspot_stop") }
     }
 
     func findAndroid() {
@@ -598,7 +676,11 @@ final class Relay: NSObject {
     }
 
     private func findApprovedDevice() {
-        guard !suspendedForError, let central, central.state == .poweredOn, let id = approvedID else { return }
+        guard !suspendedForError, let central, central.state == .poweredOn else { return }
+        guard let id = approvedID else {
+            if legacyKey != nil && device == nil { central.scanForPeripherals(withServices: [Self.service]) }
+            return
+        }
         if let device, device.identifier == id {
             connect(device)
         } else if let known = central.retrievePeripherals(withIdentifiers: [id]).first {
@@ -609,8 +691,12 @@ final class Relay: NSObject {
         }
     }
 
+    private func accepts(_ peripheral: CBPeripheral) -> Bool {
+        peripheral.identifier == approvedID || (legacyKey != nil && device?.identifier == peripheral.identifier)
+    }
+
     private func connect(_ peripheral: CBPeripheral) {
-        guard peripheral.identifier == approvedID else { return }
+        guard accepts(peripheral) else { return }
         device = peripheral
         peripheral.delegate = self
         if peripheral.state == .disconnected {
@@ -644,6 +730,8 @@ final class Relay: NSObject {
         callAccounts = []
         battery = nil
         charging = false
+        hotspotName = nil
+        hotspotPassword = nil
         files.disconnect()
         canFiles = false
         canRing = false
@@ -689,6 +777,14 @@ final class Relay: NSObject {
         receiveSequence = packet.seq
         if !connected {
             guard packet.kind == "ready", packet.challenge == challenge else { throw WireError.invalidFrame }
+            if let legacyKey, let device {
+                try PairingKey.write(legacyKey)
+                UserDefaults.standard.set(device.identifier.uuidString, forKey: Self.peerPreference)
+                self.legacyKey = nil
+                skippedDevices.removeAll()
+                pairingDeadline?.cancel()
+                paired = true
+            }
             canFiles = packet.canFiles == true
             canAnswer = packet.canAnswer == true
             canSendSMS = packet.canSendSMS == true
@@ -714,6 +810,8 @@ final class Relay: NSObject {
             charging = packet.charging == true
             canRing = packet.canRing == true
             canUssd = packet.canUssd == true
+            hotspotName = packet.hotspotName
+            hotspotPassword = packet.hotspotPassword
             if let level = battery, !charging {
                 if level <= 15, (lastBattery ?? 100) > 15, UserDefaults.standard.bool(forKey: "batteryAlerts") {
                     deviceAlert("bridge-low-battery", title: "Android battery is low", body: "The paired phone is at \(level)%.")
@@ -765,6 +863,20 @@ final class Relay: NSObject {
                 smsResult = packet.body
             }
             try storeEvent(packet)
+        case "contact_photo":
+            if let number = packet.number, number == requestedPhoto {
+                requestedPhoto = nil
+                if let encoded = packet.photo, let data = Data(base64Encoded: encoded), data.count <= 4_000, UIImage(data: data) != nil {
+                    var next = store
+                    var photos = next.contactPhotos ?? [:]
+                    if photos.count >= 100, let oldest = photos.keys.sorted().first { photos.removeValue(forKey: oldest) }
+                    photos[number] = data
+                    next.contactPhotos = photos
+                    photoResult = saveStore(next) ? nil : "iPhone couldn’t save the photo."
+                } else {
+                    photoResult = "Android has no photo available for this contact."
+                }
+            }
         case "contacts_start":
             if syncing { pendingContacts = [] }
         case "contact":
@@ -879,7 +991,21 @@ final class Relay: NSObject {
         device.writeValue(writes.removeFirst(), for: characteristic, type: .withResponse)
     }
 
+    private func advanceLegacyPairing() {
+        if let device {
+            skippedDevices.insert(device.identifier)
+            central?.cancelPeripheralConnection(device)
+        }
+        device = nil
+        resetLink()
+        findApprovedDevice()
+    }
+
     private func stopLink(_ message: String) {
+        if legacyKey != nil {
+            advanceLegacyPairing()
+            return
+        }
         status = message
         suspendedForError = true
         retry?.cancel()
@@ -888,7 +1014,7 @@ final class Relay: NSObject {
     }
 }
 
-extension Relay: CBCentralManagerDelegate {
+extension Relay: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
             findApprovedDevice()
@@ -913,7 +1039,12 @@ extension Relay: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
-        guard peripheral.identifier == approvedID else { return }
+        if peripheral.identifier != approvedID {
+            guard legacyKey != nil, device == nil, !skippedDevices.contains(peripheral.identifier),
+                  let data = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
+                  data[Self.service]?.prefix(2) == Data([0x42, 0x01]) else { return }
+            device = peripheral
+        }
         central.stopScan()
         connect(peripheral)
     }
@@ -923,12 +1054,16 @@ extension Relay: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        guard peripheral.identifier == approvedID else { return }
-        retryConnection()
+        guard accepts(peripheral) else { return }
+        if legacyKey != nil { advanceLegacyPairing() } else { retryConnection() }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        guard peripheral.identifier == approvedID else { return }
+        guard accepts(peripheral) else { return }
+        if legacyKey != nil {
+            advanceLegacyPairing()
+            return
+        }
         resetLink()
         if !suspendedForError {
             status = "Waiting for the Android relay"
@@ -937,9 +1072,9 @@ extension Relay: CBCentralManagerDelegate {
     }
 }
 
-extension Relay: CBPeripheralDelegate {
+extension Relay: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard peripheral.identifier == approvedID else { return }
+        guard accepts(peripheral) else { return }
         guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.service }) else {
             stopLink("The approved accessory doesn’t offer the Bridge service.")
             return
@@ -948,7 +1083,7 @@ extension Relay: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard peripheral.identifier == approvedID else { return }
+        guard accepts(peripheral) else { return }
         guard error == nil, let input = service.characteristics?.first(where: { $0.uuid == Self.inboxUUID }),
               let output = service.characteristics?.first(where: { $0.uuid == Self.events }) else {
             stopLink("The Android relay did not expose its sync channel.")
@@ -963,7 +1098,7 @@ extension Relay: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral.identifier == approvedID else { return }
+        guard accepts(peripheral) else { return }
         if characteristic.uuid == Self.voiceEvents {
             voiceSubscribed = error == nil && characteristic.isNotifying
             if !voiceSubscribed && audioTransport == .bluetooth {

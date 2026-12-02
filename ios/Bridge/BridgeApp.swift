@@ -58,7 +58,7 @@ struct BridgeView: View {
                 NavigationLink { DeviceSettings(relay: relay) } label: { Label("Settings and device tools", systemImage: "gear") }
                 NavigationLink { FileDeskView(desk: relay.files, enabled: relay.canFiles) } label: { Label("Files", systemImage: "folder") }
                 Section("Contacts") {
-                    Button("Sync Android contacts", systemImage: "arrow.trianglehead.clockwise.rotate.90") { relay.syncContacts() }
+                    Button("Sync Android contacts", systemImage: "arrow.clockwise") { relay.syncContacts() }
                         .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
                     if relay.syncing { ProgressView("Syncing…") }
                     ForEach(sortedContacts) { contact in
@@ -245,7 +245,7 @@ struct BridgeView: View {
                         }
                     }
                 }
-                Button("Choose Android accessory", systemImage: "iphone.radiowaves.left.and.right") {
+                Button(relay.usesSystemPicker ? "Choose Android accessory" : "Pair Android", systemImage: "iphone.radiowaves.left.and.right") {
                     Task {
                         await relay.pair(code: key)
                         key = ""

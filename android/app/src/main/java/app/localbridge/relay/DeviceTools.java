@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.telecom.PhoneAccount;
@@ -29,6 +30,63 @@ final class DeviceTools {
     private Ringtone ringtone;
     private final Runnable silence = this::stopRinging;
     private String activeUssd;
+    private WifiManager.LocalOnlyHotspotReservation hotspot;
+    private int hotspotGeneration;
+    private boolean hotspotStarting;
+    private String hotspotStatus = "Hotspot off";
+
+    String hotspotStatus() { return hotspotStatus; }
+
+    void setHotspot(boolean enabled, Runnable update) {
+        if (!enabled) {
+            hotspotGeneration++;
+            hotspotStarting = false;
+            if (hotspot != null) hotspot.close();
+            hotspot = null;
+            hotspotStatus = "Hotspot off";
+            update.run();
+            return;
+        }
+        if (hotspot != null || hotspotStarting) return;
+        var manager = context.getSystemService(WifiManager.class);
+        if (manager == null || context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+            hotspotStatus = "Allow Nearby Wi-Fi devices to start a hotspot.";
+            return;
+        }
+        int generation = ++hotspotGeneration;
+        try {
+            hotspotStarting = true;
+            hotspotStatus = "Starting local hotspot…";
+            manager.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
+                @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
+                    if (hotspotGeneration != generation) {
+                        reservation.close();
+                        return;
+                    }
+                    hotspotStarting = false;
+                    hotspot = reservation;
+                    var config = reservation.getSoftApConfiguration();
+                    hotspotStatus = "Wi-Fi: " + config.getSsid() + "\nPassword: " + config.getPassphrase();
+                    update.run();
+                }
+
+                @Override public void onFailed(int reason) {
+                    if (hotspotGeneration != generation) return;
+                    hotspotStarting = false;
+                    hotspotStatus = "Android couldn’t start a local hotspot.";
+                    update.run();
+                }
+
+                @Override public void onStopped() {
+                    if (hotspotGeneration == generation) setHotspot(false, update);
+                }
+            }, handler);
+        } catch (RuntimeException error) {
+            hotspotStarting = false;
+            hotspotStatus = "Android couldn’t start a local hotspot. Try with Bridge open.";
+            update.run();
+        }
+    }
 
     DeviceTools(Context context, Handler handler) {
         this.context = context;
@@ -94,6 +152,10 @@ final class DeviceTools {
                 if (level >= 0 && scale > 0) data.put("battery", Math.round(100f * level / scale));
                 data.put("charging", battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
             }
+        }
+        if (hotspot != null) {
+            var config = hotspot.getSoftApConfiguration();
+            data.put("hotspotName", config.getSsid()).put("hotspotPassword", config.getPassphrase());
         }
         return data.put("sims", sims).put("callAccounts", accounts);
     }

@@ -28,6 +28,18 @@ struct DeviceSettings: View {
                 Button("Ring Android", systemImage: "speaker.wave.2", action: relay.findAndroid)
                     .disabled(!relay.canRing)
             }
+            Section("Local Wi-Fi hotspot") {
+                if let hotspot = relay.hotspotName {
+                    LabeledContent("Network", value: hotspot).textSelection(.enabled)
+                    if let password = relay.hotspotPassword {
+                        LabeledContent("Password", value: password).textSelection(.enabled)
+                    }
+                    Button("Stop hotspot", role: .destructive, action: relay.stopHotspot)
+                } else {
+                    Text("Start the local hotspot in Bridge on Android. Use iPhone Wi-Fi settings to join.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if relay.canUssd {
                 Section("Carrier requests") {
                     TextField("USSD code", text: $carrierCode)

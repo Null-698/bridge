@@ -19,13 +19,16 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final int ACCESS = 1;
     private static final int FILE = 2;
+    private static final int HOTSPOT = 3;
     private TextView fileStatus;
+    private TextView hotspotStatus;
     private Button acceptFile;
     private Switch files;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateFileStatus = new Runnable() {
         @Override public void run() {
             fileStatus.setText(RelayService.fileStatus());
+            hotspotStatus.setText(RelayService.hotspotStatus());
             acceptFile.setEnabled(RelayService.incomingFile() != null);
             handler.postDelayed(this, 700);
         }
@@ -137,6 +140,17 @@ public final class MainActivity extends Activity {
         });
         acceptFile = button(page, "Accept incoming file", () -> RelayService.acceptFile(true));
         button(page, "Cancel file transfer", () -> RelayService.acceptFile(false));
+        page.addView(text("Local Wi-Fi hotspot", 22));
+        hotspotStatus = text("", 16);
+        page.addView(hotspotStatus);
+        button(page, "Start hotspot", () -> {
+            if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
+                RelayService.setHotspot(true);
+            } else {
+                requestPermissions(new String[] {Manifest.permission.NEARBY_WIFI_DEVICES}, HOTSPOT);
+            }
+        });
+        button(page, "Stop hotspot", () -> RelayService.setHotspot(false));
         button(page, "Reset pairing key", () -> new AlertDialog.Builder(this)
                 .setMessage("This disconnects the paired iPhone and clears pending alerts and messages.")
                 .setNegativeButton("Cancel", null)
@@ -193,6 +207,9 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == ACCESS) startRelay();
+        if (request == HOTSPOT && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED) {
+            RelayService.setHotspot(true);
+        }
     }
 
     private void updateSettings() {

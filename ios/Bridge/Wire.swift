@@ -47,6 +47,9 @@ struct Packet: Codable {
     var fileName: String?
     var fileSize: Int?
     var fileKey: String?
+    var photo: String?
+    var hotspotName: String?
+    var hotspotPassword: String?
 }
 
 struct SIM: Codable, Identifiable {

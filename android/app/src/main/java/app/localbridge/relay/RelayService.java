@@ -125,6 +125,16 @@ public final class RelayService extends Service {
         return authenticated && activeCall == null && ringingCall == null && FileRelay.enabled(this);
     }
 
+    static void setHotspot(boolean enabled) {
+        var relay = instance;
+        if (relay != null) relay.deviceTools.setHotspot(enabled, relay::publishDevice);
+    }
+
+    static String hotspotStatus() {
+        var relay = instance;
+        return relay == null ? "Start the relay to use a local hotspot." : relay.deviceTools.hotspotStatus();
+    }
+
     static boolean isRunning() {
         return instance != null;
     }
@@ -409,9 +419,11 @@ public final class RelayService extends Service {
             }
         }
         if ("file_accept".equals(kind) && filesAvailable()) files.acceptFromIPhone(message.optString("fileId"));
+        if ("hotspot_stop".equals(kind)) deviceTools.setHotspot(false, this::publishDevice);
         if ("file_cancel".equals(kind)) files.cancelFromIPhone(message.optString("fileId"));
         if ("device_status".equals(kind)) publishDevice();
         if ("contacts".equals(kind)) sendContacts();
+        if ("contact_photo".equals(kind)) sendContactPhoto(message.optString("number"));
         if ("history".equals(kind)) sendHistory();
         String callId = message.optString("callId");
         String attempt = message.optString("audioID", null);
@@ -455,6 +467,7 @@ public final class RelayService extends Service {
     };
 
     private void publishDevice() {
+        if (!authenticated) return;
         try {
             send("device", deviceTools.snapshot(canDial(), canSendSms()));
         } catch (JSONException ignored) {
@@ -681,6 +694,45 @@ public final class RelayService extends Service {
         send("history_end", new JSONObject());
     }
 
+    private void sendContactPhoto(String number) throws JSONException {
+        if (!History.canRead(this, "contacts", Manifest.permission.READ_CONTACTS)
+                || !number.matches("\\+?[0-9]{3,20}")) return;
+        var lookup = android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI;
+        var uri = Uri.withAppendedPath(lookup, Uri.encode(number));
+        var response = new JSONObject().put("number", number);
+        try (var rows = getContentResolver().query(uri, new String[] {
+                android.provider.ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI}, null, null, null)) {
+            if (rows != null && rows.moveToFirst() && !rows.isNull(0)) {
+                var thumbnail = Uri.parse(rows.getString(0));
+                if ("content".equals(thumbnail.getScheme())) {
+                    try (var stream = getContentResolver().openInputStream(thumbnail)) {
+                        if (stream != null) {
+                            var data = stream.readNBytes(4001);
+                            if (data.length <= 4000 && data.length > 0) {
+                                response.put("photo", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP));
+                            } else {
+                                var bitmap = android.graphics.BitmapFactory.decodeStream(
+                                        new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(data), stream));
+                                if (bitmap != null) {
+                                    var square = android.graphics.Bitmap.createScaledBitmap(bitmap, 64, 64, true);
+                                    var bytes = new java.io.ByteArrayOutputStream();
+                                    if (square.compress(android.graphics.Bitmap.CompressFormat.JPEG, 60, bytes) && bytes.size() <= 4000) {
+                                        response.put("photo", android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP));
+                                    }
+                                    if (square != bitmap) square.recycle();
+                                    bitmap.recycle();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (java.io.IOException | RuntimeException ignored) {
+            // A photo can be unavailable even when its contact is accessible.
+        }
+        send("contact_photo", response);
+    }
+
     private void sendContacts() throws JSONException {
         if (!RelayState.preferences(this).getBoolean("contacts", false)
                 || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
@@ -808,6 +860,7 @@ public final class RelayService extends Service {
         if (listeningForCalls) telephony.unregisterTelephonyCallback(calls);
         unregisterCallerID();
         stopAudio("Android relay stopped.");
+        deviceTools.setHotspot(false, () -> {});
         deviceTools.stopRinging();
         if (canUseBluetooth()) {
             if (advertiser != null) advertiser.stopAdvertising(advertising);

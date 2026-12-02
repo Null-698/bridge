@@ -46,6 +46,7 @@ struct RelayStore: Codable {
     var drafts: [String: String]?
     var outgoingSMS: [OutgoingSMS]?
     var favorites: Set<String>?
+    var contactPhotos: [String: Data]?
     var conversationSIM: [String: Int]?
 
     private static func file() throws -> URL {

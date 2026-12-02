@@ -109,6 +109,18 @@ struct ConversationView: View {
         let thread = MessageThread.list(relay.store).first { $0.id == key } ?? MessageThread(id: key, number: number)
         let newest = thread.messages.last(where: { $0.incoming })?.date
         List {
+            if relay.store.contacts.contains(where: { MessageThread.key($0.number) == key }) {
+                Section {
+                    if let data = relay.store.contactPhotos?[key], let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: 52, height: 52).clipShape(Circle())
+                            .accessibilityLabel("Contact photo")
+                    } else if relay.connected {
+                        Button("Load Android contact photo", systemImage: "person.crop.circle") { relay.requestContactPhoto(key) }
+                        if let result = relay.photoResult { Text(result).font(.footnote) }
+                    }
+                }
+            }
             ForEach(thread.messages) { message in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(message.body).textSelection(.enabled)
