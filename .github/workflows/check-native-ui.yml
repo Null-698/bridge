@@ -36,7 +36,7 @@ jobs:
           assert source.count(needle) == 1
           path.write_text(source.replace(needle, '@State private var yaw = ProcessInfo.processInfo.environment["BRIDGE_UI_ROTATED"] == "1" ? 0.48 : Double.pi * 0.83'))
           PYTHON
-          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
+          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=x86_64 \
             -derivedDataPath "$RUNNER_TEMP/bridge-sim" CODE_SIGNING_ALLOWED=NO build
       - name: Capture redesigned screens
@@ -47,7 +47,7 @@ jobs:
           BRIDGE_SIM="$device"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$BRIDGE_SIM" -b
-          xcrun simctl install "$BRIDGE_SIM" "$RUNNER_TEMP/bridge-sim/Build/Products/Release-iphonesimulator/Bridge.app"
+          xcrun simctl install "$BRIDGE_SIM" "$RUNNER_TEMP/bridge-sim/Build/Products/Debug-iphonesimulator/Bridge.app"
           bundle=app.localbridge.companion
           for tab in settings keypad; do
             for appearance in light dark; do

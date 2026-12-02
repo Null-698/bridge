@@ -55,7 +55,7 @@ private struct HandsetScene: UIViewRepresentable {
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.usesOrthographicProjection = true
-        camera.camera?.orthographicScale = 3.15
+        camera.camera?.orthographicScale = 1.60
         camera.position = SCNVector3(0, 0, 6)
         scene.rootNode.addChildNode(camera)
         view.pointOfView = camera
