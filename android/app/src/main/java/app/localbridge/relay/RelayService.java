@@ -55,6 +55,7 @@ public final class RelayService extends Service {
 
     private static volatile RelayService instance;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final DeviceTools deviceTools = new DeviceTools(this, handler);
     private final ArrayDeque<byte[]> outgoing = new ArrayDeque<>();
     private final HashSet<String> sent = new HashSet<>();
     private BluetoothGattServer server;
@@ -145,7 +146,7 @@ public final class RelayService extends Service {
             instance = this;
             RelayState.preferences(this).edit().remove("error").apply();
             telephony = getSystemService(TelephonyManager.class);
-            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", false) || canAnswer() || wantsAudio() || canDial())
+            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", true) || canAnswer() || wantsAudio() || canDial())
                     && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
                 calls = new CallWatcher();
                 telephony.registerTelephonyCallback(getMainExecutor(), calls);
@@ -339,10 +340,13 @@ public final class RelayService extends Service {
                     .put("canAnswer", canAnswer()).put("canSendSMS", canSendSms())
                     .put("canDial", canDial()).put("canRootAudio", wantsAudio()).put("bluetoothAudio", true));
             publishCallState();
+            publishDevice();
+            handler.postDelayed(deviceUpdates, 60_000);
             flush();
             return;
         }
         if ("ack".equals(kind)) RelayState.acknowledge(this, message.getString("id"));
+        if ("device_status".equals(kind)) publishDevice();
         if ("contacts".equals(kind)) sendContacts();
         if ("history".equals(kind)) sendHistory();
         String callId = message.optString("callId");
@@ -351,21 +355,44 @@ public final class RelayService extends Service {
         if ("audio_stop".equals(kind) && callId.equals(activeCall) && java.util.Objects.equals(audioAttempt, attempt)) {
             stopAudio("iPhone audio ended.");
         }
-        if ("answer".equals(kind) || "send_sms".equals(kind) || "dial".equals(kind) || "hangup".equals(kind)) {
+        if (switch (kind) {
+            case "answer", "send_sms", "dial", "hangup", "ussd", "find_phone" -> true;
+            default -> false;
+        }) {
             String request = message.getString("request");
             if (!request.matches("[0-9a-fA-F-]{36}")) return;
             switch (kind) {
                 case "answer" -> answer(request, callId);
-                case "dial" -> dial(request, message.optString("number"));
+                case "dial" -> dial(request, message.optString("number"), message.optString("account"));
                 case "hangup" -> hangup(request, callId);
-                default -> {
+                case "ussd" -> deviceTools.ussd(request, message.optString("body"), message.optInt("subscription", -1));
+                case "find_phone" -> RelayState.result(this, request, deviceTools.ring()
+                        ? "Android started ringing." : "Enable Find this Android phone in Bridge on Android.");
+                case "send_sms" -> {
                     if (canSendSms()) {
-                        SmsSentReceiver.send(this, request, message.optString("number"), message.optString("body"));
+                        SmsSentReceiver.send(this, request, message.optString("number"), message.optString("body"),
+                                message.optInt("subscription", -1));
                     } else {
                         RelayState.result(this, request, "Allow SMS sending in Bridge on Android.");
                     }
                 }
             }
+        }
+    }
+
+    private final Runnable deviceUpdates = new Runnable() {
+        @Override public void run() {
+            if (!authenticated) return;
+            publishDevice();
+            handler.postDelayed(this, 60_000);
+        }
+    };
+
+    private void publishDevice() {
+        try {
+            send("device", deviceTools.snapshot(canDial(), canSendSms()));
+        } catch (JSONException ignored) {
+            // Device values will be requested again on the next refresh.
         }
     }
 
@@ -383,7 +410,8 @@ public final class RelayService extends Service {
     private void publishCallState() {
         if (!authenticated) return;
         try {
-            send("call_state", new JSONObject().put("callId", ringingCall).put("activeCall", activeCall));
+            send("call_state", new JSONObject().put("callId", ringingCall).put("activeCall", activeCall)
+                    .put("callAlerts", RelayState.preferences(this).getBoolean("calls", true)));
         } catch (JSONException ignored) {
             // The ringing identifier is created locally.
         }
@@ -399,7 +427,7 @@ public final class RelayService extends Service {
                 && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void dial(String request, String number) {
+    private void dial(String request, String number, String account) {
         if (!canDial()) {
             RelayState.result(this, request, "Allow calling in Bridge on Android.");
             return;
@@ -418,7 +446,16 @@ public final class RelayService extends Service {
                 RelayState.result(this, request, "There is already a call on Android.");
                 return;
             }
-            telecom.placeCall(Uri.fromParts("tel", number, null), new android.os.Bundle());
+            var options = new android.os.Bundle();
+            if (!account.isEmpty()) {
+                var handle = deviceTools.phoneAccount(account);
+                if (handle == null || !telecom.getCallCapablePhoneAccounts().contains(handle)) {
+                    RelayState.result(this, request, "The selected Android SIM is no longer available.");
+                    return;
+                }
+                options.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+            }
+            telecom.placeCall(Uri.fromParts("tel", number, null), options);
             RelayState.result(this, request, "Android received the request to dial.");
         } catch (RuntimeException error) {
             RelayState.result(this, request, "Android could not place the call.");
@@ -427,7 +464,8 @@ public final class RelayService extends Service {
 
     @SuppressWarnings("deprecation")
     private void hangup(String request, String callId) {
-        if (!canAnswer() || activeCall == null || !activeCall.equals(callId) || ringingCall != null) {
+        String current = ringingCall != null ? ringingCall : activeCall;
+        if (!canAnswer() || current == null || !current.equals(callId)) {
             RelayState.result(this, request, "That Android call isn’t available to end.");
             return;
         }
@@ -655,6 +693,8 @@ public final class RelayService extends Service {
 
     private void reset() {
         authenticated = false;
+        handler.removeCallbacks(deviceUpdates);
+        deviceTools.stopRinging();
         stopAudio("Bluetooth disconnected. Use Android for audio.");
         handler.removeCallbacks(authTimeout);
         peer = null;
@@ -678,6 +718,7 @@ public final class RelayService extends Service {
         if (instance == this) instance = null;
         if (listeningForCalls) telephony.unregisterTelephonyCallback(calls);
         stopAudio("Android relay stopped.");
+        deviceTools.stopRinging();
         if (canUseBluetooth()) {
             if (advertiser != null) advertiser.stopAdvertising(advertising);
             disconnect();
@@ -703,7 +744,7 @@ public final class RelayService extends Service {
                     var event = RelayState.event("call", "", "Incoming call on Android");
                     ringingCall = event.getString("id");
                     publishCallState();
-                    if (RelayState.preferences(RelayService.this).getBoolean("calls", false)) {
+                    if (RelayState.preferences(RelayService.this).getBoolean("calls", true)) {
                         RelayState.record(RelayService.this, event);
                         flush();
                     }

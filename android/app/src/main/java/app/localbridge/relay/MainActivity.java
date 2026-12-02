@@ -26,6 +26,9 @@ public final class MainActivity extends Activity {
     private Switch answer;
     private Switch sendSms;
     private Switch dial;
+    private Switch deviceStatus;
+    private Switch remoteRing;
+    private Switch ussd;
     private Switch rootAudio;
     private Switch callHistory;
     private Switch smsHistory;
@@ -63,7 +66,10 @@ public final class MainActivity extends Activity {
         contacts = toggle(page, "Contacts when requested", "contacts", false);
         callHistory = toggle(page, "Call history when requested", "callHistory", false);
         smsHistory = toggle(page, "SMS history when requested", "smsHistory", false);
+        deviceStatus = toggle(page, "Battery, carrier and signal", "deviceStatus", false);
         page.addView(text("Allow actions from your paired iPhone", 21));
+        remoteRing = toggle(page, "Find this Android phone by ringing it", "remoteRing", false);
+        ussd = toggle(page, "Send carrier USSD requests", "ussd", false);
         answer = toggle(page, "Answer and end calls on Android", "answer", false);
         dial = toggle(page, "Place voice calls from this Android phone", "dial", false);
         rootAudio = toggle(page, "Route active call audio to iPhone using root", "rootAudio", false);
@@ -84,11 +90,12 @@ public final class MainActivity extends Activity {
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked()) {
+            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked()
+                    || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
                 require(permissions, Manifest.permission.READ_PHONE_STATE);
             }
             if (answer.isChecked()) require(permissions, Manifest.permission.ANSWER_PHONE_CALLS);
-            if (dial.isChecked()) require(permissions, Manifest.permission.CALL_PHONE);
+            if (dial.isChecked() || ussd.isChecked()) require(permissions, Manifest.permission.CALL_PHONE);
             if (sendSms.isChecked()) require(permissions, Manifest.permission.SEND_SMS);
             if (sms.isChecked()) require(permissions, Manifest.permission.RECEIVE_SMS);
             if (contacts.isChecked()) require(permissions, Manifest.permission.READ_CONTACTS);
@@ -128,7 +135,8 @@ public final class MainActivity extends Activity {
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
                 .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
                 .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked())
-                .putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
+                .putBoolean("deviceStatus", deviceStatus.isChecked()).putBoolean("remoteRing", remoteRing.isChecked())
+                .putBoolean("ussd", ussd.isChecked()).putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
     }
 
     private void startRelay() {

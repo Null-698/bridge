@@ -30,10 +30,23 @@ struct HistoryItem: Codable, Identifiable {
     let duration: Int?
 }
 
+struct OutgoingSMS: Codable, Identifiable {
+    let id: String
+    let number: String
+    let body: String
+    let date: Date
+    var status: String
+}
+
 struct RelayStore: Codable {
     var events: [RelayEvent] = []
     var contacts: [Contact] = []
     var history: [HistoryItem]?
+    var smsRead: [String: Date]?
+    var drafts: [String: String]?
+    var outgoingSMS: [OutgoingSMS]?
+    var favorites: Set<String>?
+    var conversationSIM: [String: Int]?
 
     private static func file() throws -> URL {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,

@@ -40,6 +40,21 @@ final class Relay: NSObject {
     private(set) var pendingSMS: String?
     private(set) var callResult: String?
     private(set) var smsResult: String?
+    private(set) var sims: [SIM] = []
+    private(set) var callAccounts: [CallAccount] = []
+    private(set) var battery: Int?
+    private(set) var charging = false
+    private(set) var canRing = false
+    private(set) var canUssd = false
+    private(set) var deviceResult: String?
+
+    @ObservationIgnored private var deviceRequest: String?
+    @ObservationIgnored private var lastBattery: Int?
+    @ObservationIgnored private var hasConnected = false
+
+    @ObservationIgnored private lazy var systemCalls = SystemCalls(relay: self)
+    @ObservationIgnored private var systemAudio = false
+    @ObservationIgnored private var nativeCallFailures: Set<String> = []
 
     @ObservationIgnored private let accessories = ASAccessorySession()
     @ObservationIgnored private var central: CBCentralManager?
@@ -174,6 +189,9 @@ final class Relay: NSObject {
         paired = false
         pendingAnswer = nil
         pendingSMS = nil
+        hasConnected = false
+        lastBattery = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["bridge-separation"])
         callResult = nil
         smsResult = nil
         suspendedForError = false
@@ -208,26 +226,72 @@ final class Relay: NSObject {
         callResult = "That Android call is no longer available to answer."
     }
 
+    func nativeCallUnavailable(_ id: String) {
+        guard ringingCall == id, nativeCallFailures.insert(id).inserted else { return }
+        if let event = store.events.first(where: { $0.id == id }) { notify(event) }
+    }
+
+    func answerSystemCall(_ id: String) async -> Bool {
+        guard ringingCall == id, connected, canAnswer,
+              callCommand("answer", callId: id, label: "Asking Android to answer…") else { return false }
+        for _ in 0..<40 {
+            if activeCall == id { return true }
+            if ringingCall != id || !connected || pendingAnswer == nil { break }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return activeCall == id
+    }
+
+    func endSystemCall(_ id: UUID) async -> Bool {
+        guard connected, canAnswer, let call = ringingCall ?? activeCall, UUID(uuidString: call) == id else { return false }
+        guard callCommand("hangup", callId: call, label: "Asking Android to end the call…") else { return false }
+        for _ in 0..<40 {
+            if ringingCall != call && activeCall != call { return true }
+            if !connected { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return ringingCall != call && activeCall != call
+    }
+
+    func startSystemAudio() {
+        guard activeCall.flatMap(UUID.init(uuidString:)) == systemCalls.incoming,
+              canRootAudio, AVAudioApplication.shared.recordPermission == .granted else { return }
+        let choice = UserDefaults.standard.string(forKey: "callAudioTransport").flatMap(VoiceTransport.init(rawValue:)) ?? .bluetooth
+        Task { await startCallAudio(transport: choice) }
+    }
+
+    func leaveSystemAudio() {
+        if systemAudio { stopAudio("Use the Android phone for call audio.", tellAndroid: true) }
+    }
+
     func answerCall() {
         guard connected, canAnswer, let ringingCall else { return }
+        if let id = systemCalls.incoming, id == UUID(uuidString: ringingCall) {
+            systemCalls.requestAnswer(id)
+            return
+        }
         _ = callCommand("answer", callId: ringingCall, label: "Asking Android to answer…")
     }
 
     func endCall() {
-        guard connected, canAnswer, let activeCall else { return }
-        _ = callCommand("hangup", callId: activeCall, label: "Asking Android to end the call…")
+        guard connected, canAnswer, let call = ringingCall ?? activeCall else { return }
+        if let id = systemCalls.incoming, id == UUID(uuidString: call) {
+            systemCalls.requestEnd(id)
+            return
+        }
+        _ = callCommand("hangup", callId: call, label: "Asking Android to end the call…")
     }
 
-    func dial(_ rawNumber: String) -> Bool {
+    func dial(_ rawNumber: String, account: String? = nil) -> Bool {
         guard connected, canDial, activeCall == nil, ringingCall == nil,
               let number = Self.phoneNumber(rawNumber) else { return false }
-        return callCommand("dial", number: number, label: "Asking Android to dial…")
+        return callCommand("dial", number: number, account: account, label: "Asking Android to dial…")
     }
 
-    private func callCommand(_ command: String, callId: String? = nil, number: String? = nil, label: String) -> Bool {
+    private func callCommand(_ command: String, callId: String? = nil, number: String? = nil, account: String? = nil, label: String) -> Bool {
         guard pendingAnswer == nil else { return false }
         let request = UUID().uuidString
-        guard send(command, number: number, callId: callId, request: request) else { return false }
+        guard send(command, number: number, callId: callId, request: request, account: account) else { return false }
         pendingAnswer = request
         callResult = label
         Task { [weak self] in
@@ -253,7 +317,13 @@ final class Relay: NSObject {
                 return
             }
         }
+        let managed = systemCalls.incoming == UUID(uuidString: activeCall)
+        if managed && !systemCalls.audioActive {
+            audioStatus = "Answer the call using the iPhone call controls first."
+            return
+        }
         let attempt = UUID().uuidString
+        systemAudio = managed
         audioAttempt = attempt
         audioTransport = transport
         audioRequested = true
@@ -279,8 +349,12 @@ final class Relay: NSObject {
 
     func toggleMicrophone() {
         guard audioRunning, let audio else { return }
-        microphoneMuted.toggle()
-        audio.microphoneMuted = microphoneMuted
+        setMicrophoneMuted(!audio.microphoneMuted)
+    }
+
+    func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuted = muted
+        audio?.microphoneMuted = muted
     }
 
     func toggleSpeaker() {
@@ -302,6 +376,7 @@ final class Relay: NSObject {
         let attempt = audioAttempt
         audio?.stop()
         audio = nil
+        systemAudio = false
         audioCall = nil
         audioTransport = nil
         audioAttempt = nil
@@ -319,10 +394,11 @@ final class Relay: NSObject {
               (packet.audioTransport ?? "wifi") == transport.rawValue,
               let encoded = packet.audioKey, let key = Data(base64Encoded: encoded) else { return }
         do {
-            let link = try VoiceLink(key: key, transport: transport) { [weak self] reason in
+            let link = try VoiceLink(key: key, transport: transport, managedSession: systemAudio) { [weak self] reason in
                 self?.stopAudio(reason, tellAndroid: true)
             }
             audio = link
+            link.microphoneMuted = microphoneMuted
             if transport == .bluetooth {
                 link.startBluetooth { [weak self] packet in
                     self?.sendBluetoothVoice(packet)
@@ -350,14 +426,21 @@ final class Relay: NSObject {
         device.writeValue(packet, for: voiceWriteCharacteristic, type: .withoutResponse)
     }
 
-    func sendSMS(to rawNumber: String, body: String) -> Bool {
+    func sendSMS(to rawNumber: String, body: String, subscription: Int? = nil) -> Bool {
         guard connected, canSendSMS, pendingSMS == nil else { return false }
         guard let number = Self.phoneNumber(rawNumber),
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf16.count <= 900 else {
             return false
         }
         let request = UUID().uuidString
-        guard send("send_sms", body: body, number: number, request: request) else { return false }
+        let message = OutgoingSMS(id: request, number: number, body: body, date: Date(), status: "Sending")
+        var next = store
+        next.outgoingSMS = Array(([message] + (store.outgoingSMS ?? [])).prefix(300))
+        guard saveStore(next) else { return false }
+        guard send("send_sms", body: body, number: number, request: request, subscription: subscription) else {
+            updateSentSMS(request, status: "Couldn’t send")
+            return false
+        }
         pendingSMS = request
         smsResult = "Sending from Android…"
         Task { [weak self] in
@@ -365,8 +448,98 @@ final class Relay: NSObject {
             guard let self, self.pendingSMS == request else { return }
             self.pendingSMS = nil
             self.smsResult = "No send result yet. Check Android before retrying."
+            self.updateSentSMS(request, status: "Unconfirmed")
         }
         return true
+    }
+
+    func markRead(_ key: String, through date: Date) {
+        guard (store.smsRead?[key] ?? .distantPast) < date else { return }
+        var next = store
+        var read = next.smsRead ?? [:]
+        read[key] = date
+        next.smsRead = read
+        _ = saveStore(next)
+    }
+
+    func saveDraft(_ key: String, body: String, subscription: Int?) {
+        var next = store
+        var drafts = next.drafts ?? [:]
+        drafts[key] = body.isEmpty ? nil : String(body.prefix(900))
+        next.drafts = drafts
+        var sim = next.conversationSIM ?? [:]
+        sim[key] = subscription
+        next.conversationSIM = sim
+        _ = saveStore(next)
+    }
+
+    func toggleFavorite(_ number: String) {
+        let key = MessageThread.key(number)
+        var next = store
+        var favorites = next.favorites ?? []
+        if !favorites.insert(key).inserted { favorites.remove(key) }
+        next.favorites = favorites
+        _ = saveStore(next)
+    }
+
+    @discardableResult
+    private func saveStore(_ next: RelayStore) -> Bool {
+        do {
+            try next.save()
+            store = next
+            return true
+        } catch {
+            status = "Bridge couldn’t save the update on this iPhone."
+            return false
+        }
+    }
+
+    private func updateSentSMS(_ id: String, status: String) {
+        var next = store
+        guard let index = next.outgoingSMS?.firstIndex(where: { $0.id == id }),
+              next.outgoingSMS?[index].status != "Delivered" else { return }
+        next.outgoingSMS?[index].status = status
+        _ = saveStore(next)
+    }
+
+    func refreshDevice() {
+        if connected { send("device_status") }
+    }
+
+    func findAndroid() {
+        guard canRing else { return }
+        deviceCommand("find_phone", label: "Asking Android to ring…")
+    }
+
+    func runUSSD(_ code: String, subscription: Int?) {
+        guard canUssd, code.range(of: #"^[*#][0-9*#]{1,29}#$"#, options: .regularExpression) != nil else {
+            deviceResult = "Enter a valid carrier code, such as *123#."
+            return
+        }
+        deviceCommand("ussd", body: code, subscription: subscription, label: "Waiting for carrier…")
+    }
+
+    private func deviceCommand(_ command: String, body: String? = nil, subscription: Int? = nil, label: String) {
+        guard connected, deviceRequest == nil else { return }
+        let request = UUID().uuidString
+        guard send(command, body: body, request: request, subscription: subscription) else { return }
+        deviceRequest = request
+        deviceResult = label
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            guard let self, deviceRequest == request else { return }
+            deviceRequest = nil
+            deviceResult = "Android didn’t confirm the request."
+        }
+    }
+
+    private func deviceAlert(_ id: String, title: String, body: String, delay: TimeInterval? = nil) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger), withCompletionHandler: nil)
     }
 
     func syncContacts() {
@@ -439,7 +612,20 @@ final class Relay: NSObject {
     }
 
     private func resetLink() {
+        if systemCalls.incoming != nil { systemCalls.finish(.failed) }
+        nativeCallFailures.removeAll()
+        if connected, hasConnected, UserDefaults.standard.bool(forKey: "separationAlerts") {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["bridge-separation"])
+            deviceAlert("bridge-separation", title: "Android disconnected",
+                        body: "Check whether you’ve left your paired phone behind.", delay: 20)
+        }
         connected = false
+        sims = []
+        callAccounts = []
+        battery = nil
+        charging = false
+        canRing = false
+        canUssd = false
         canAnswer = false
         canSendSMS = false
         canDial = false
@@ -484,16 +670,38 @@ final class Relay: NSObject {
             canRootAudio = packet.canRootAudio == true
             androidBluetoothAudio = packet.bluetoothAudio == true
             connected = true
+            hasConnected = true
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["bridge-separation"])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-separation"])
             status = "Connected to Android"
             return
         }
         switch packet.kind {
         case "sms", "call":
             try storeEvent(packet)
+        case "device":
+            sims = packet.sims ?? []
+            callAccounts = packet.callAccounts ?? []
+            battery = packet.battery
+            charging = packet.charging == true
+            canRing = packet.canRing == true
+            canUssd = packet.canUssd == true
+            if let level = battery, !charging {
+                if level <= 15, (lastBattery ?? 100) > 15, UserDefaults.standard.bool(forKey: "batteryAlerts") {
+                    deviceAlert("bridge-low-battery", title: "Android battery is low", body: "The paired phone is at \(level)%.")
+                }
+                lastBattery = level
+            } else {
+                lastBattery = nil
+            }
         case "call_state":
             ringingCall = packet.callId
             activeCall = packet.activeCall
             if audioRequested && audioCall != activeCall { stopAudio(nil, tellAndroid: false) }
+            let native = canAnswer && packet.callAlerts == true && UserDefaults.standard.bool(forKey: "nativeCalls")
+            let incoming = native && !nativeCallFailures.contains(ringingCall ?? "") ? ringingCall : nil
+            systemCalls.update(ringing: incoming, active: activeCall, number: packet.number, name: packet.name)
+            if ringingCall == nil { nativeCallFailures.removeAll() }
         case "audio_offer":
             openAudio(packet)
         case "audio_state":
@@ -509,7 +717,19 @@ final class Relay: NSObject {
                 pendingAnswer = nil
                 callResult = packet.body
             }
-            if packet.request == pendingSMS, pendingSMS != nil {
+            if let request = packet.request, store.outgoingSMS?.contains(where: { $0.id == request }) == true {
+                let sent = packet.success ?? (packet.body == "SMS sent from Android.")
+                if packet.delivery == true {
+                    if sent { updateSentSMS(request, status: "Delivered") }
+                } else {
+                    updateSentSMS(request, status: sent ? "Sent" : "Send failed")
+                }
+            }
+            if packet.request == deviceRequest, deviceRequest != nil {
+                deviceRequest = nil
+                deviceResult = packet.body
+            }
+            if packet.request == pendingSMS, pendingSMS != nil, packet.delivery != true {
                 pendingSMS = nil
                 smsResult = packet.body
             }
@@ -568,7 +788,9 @@ final class Relay: NSObject {
             try next.save()
             store = next
             let currentCall = Date().timeIntervalSince(event.date) < 30
-            if event.kind == "sms" || (event.kind == "call" && currentCall) { notify(event) }
+            if event.kind == "sms" || (event.kind == "call" && currentCall && systemCalls.incoming != UUID(uuidString: id)) {
+                notify(event)
+            }
         }
         send("ack", id: id)
     }
@@ -577,6 +799,12 @@ final class Relay: NSObject {
         let content = UNMutableNotificationContent()
         content.title = event.kind == "call" ? "Android phone is ringing" : "New SMS on Android"
         content.body = "Open Bridge to view the update."
+        if event.kind == "sms", UserDefaults.standard.bool(forKey: "otpAlerts"),
+           event.body.range(of: #"(?i)\b(?:code|pin|otp|verification|passcode)\b"#, options: .regularExpression) != nil,
+           let range = event.body.range(of: #"(?<![0-9])[0-9]{4,8}(?![0-9])"#, options: .regularExpression) {
+            content.title = "Android verification code"
+            content.body = String(event.body[range])
+        }
         content.sound = .default
         if event.kind == "call", canAnswer {
             content.categoryIdentifier = "bridge-call"
@@ -588,12 +816,13 @@ final class Relay: NSObject {
     @discardableResult
     private func send(_ kind: String, id: String? = nil, body: String? = nil, number: String? = nil,
                       challenge: String? = nil, callId: String? = nil, request: String? = nil,
-                      transport: VoiceTransport? = nil, audioID: String? = nil) -> Bool {
+                      transport: VoiceTransport? = nil, audioID: String? = nil, account: String? = nil,
+                      subscription: Int? = nil) -> Bool {
         guard let wire, let device, let writeCharacteristic else { return false }
         do {
             let packet = Packet(kind: kind, session: session, seq: sendSequence + 1, id: id,
                                 body: body, number: number, challenge: challenge, callId: callId, request: request,
-                                audioTransport: transport?.rawValue, audioID: audioID)
+                                audioTransport: transport?.rawValue, audioID: audioID, account: account, subscription: subscription)
             let data = try wire.seal(packet)
             let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
             writes += stride(from: 0, to: data.count, by: limit).map { offset in

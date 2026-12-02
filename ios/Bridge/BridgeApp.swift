@@ -29,7 +29,7 @@ struct BridgeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            BridgeView(relay: Relay.shared)
+            BridgePrivacyGate(relay: Relay.shared)
                 .tint(Color(red: 0.03, green: 0.40, blue: 0.33))
         }
     }
@@ -48,14 +48,26 @@ struct BridgeView: View {
             List {
                 pairingSection
                 actionsSection
+                NavigationLink("SMS conversations", systemImage: "message") { MessagesView(relay: relay) }
+                NavigationLink("Settings and device tools", systemImage: "gear") { DeviceSettings(relay: relay) }
                 Section("Contacts") {
                     Button("Sync Android contacts", systemImage: "arrow.trianglehead.clockwise.rotate.90") { relay.syncContacts() }
                         .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
                     if relay.syncing { ProgressView("Syncing…") }
-                    ForEach(relay.store.contacts) { contact in
-                        VStack(alignment: .leading) {
-                            Text(contact.name.isEmpty ? contact.number : contact.name)
-                            if !contact.name.isEmpty { Text(contact.number).font(.subheadline).foregroundStyle(.secondary) }
+                    ForEach(sortedContacts) { contact in
+                        NavigationLink {
+                            ConversationView(relay: relay, key: MessageThread.key(contact.number), number: contact.number)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Label(contact.name.isEmpty ? contact.number : contact.name,
+                                      systemImage: isFavorite(contact) ? "star.fill" : "person")
+                                if !contact.name.isEmpty { Text(contact.number).font(.subheadline).foregroundStyle(.secondary) }
+                            }
+                        }
+                        .swipeActions {
+                            Button(isFavorite(contact) ? "Unfavorite" : "Favorite", systemImage: "star") {
+                                relay.toggleFavorite(contact.number)
+                            }.tint(.orange)
                         }
                     }
                 }
@@ -64,7 +76,7 @@ struct BridgeView: View {
                         .disabled(!relay.connected || relay.syncing || relay.syncingHistory)
                     if relay.syncingHistory { ProgressView("Syncing history…") }
                     if let history = relay.store.history {
-                        NavigationLink("Browse history") { HistoryView(history: history) }
+                        NavigationLink("Browse history") { HistoryView(relay: relay, history: history) }
                     }
                 }
                 Section("Calls and messages") {
@@ -89,12 +101,25 @@ struct BridgeView: View {
         }
     }
 
+    private func isFavorite(_ contact: Contact) -> Bool {
+        relay.store.favorites?.contains(MessageThread.key(contact.number)) == true
+    }
+
+    private var sortedContacts: [Contact] {
+        relay.store.contacts.sorted {
+            if isFavorite($0) != isFavorite($1) { return isFavorite($0) }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
     private var actionsSection: some View {
         Section("Phone actions") {
             if relay.ringingCall != nil {
                 Label("Android phone is ringing", systemImage: "phone.arrow.down.left")
                 if relay.canAnswer {
                     Button("Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
+                        .disabled(relay.pendingAnswer != nil)
+                    Button("Decline", systemImage: "phone.down", role: .destructive, action: relay.endCall)
                         .disabled(relay.pendingAnswer != nil)
                 }
             }
@@ -179,6 +204,7 @@ private struct DialSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var number = ""
     @State private var rejected = false
+    @State private var account: String?
 
     var body: some View {
         NavigationStack {
@@ -186,8 +212,14 @@ private struct DialSheet: View {
                 TextField("Phone number", text: $number)
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
+                if !relay.callAccounts.isEmpty {
+                    Picker("Voice SIM", selection: $account) {
+                        Text("Android default").tag(nil as String?)
+                        ForEach(relay.callAccounts) { item in Text(item.label).tag(Optional(item.id)) }
+                    }
+                }
                 Button("Call from Android", systemImage: "phone") {
-                    if relay.dial(number) { dismiss() }
+                    if relay.dial(number, account: account) { dismiss() }
                     else { rejected = true }
                 }
                 .disabled(number.isEmpty || !relay.connected)
@@ -209,6 +241,7 @@ private struct SMSComposer: View {
     @State private var recipient = ""
     @State private var message = ""
     @State private var showError = false
+    @State private var subscription: Int?
 
     var body: some View {
         NavigationStack {
@@ -221,7 +254,8 @@ private struct SMSComposer: View {
                         .frame(minHeight: 130)
                         .accessibilityLabel("Message")
                 }
-                Text("Sends through the default SMS SIM on Android. Carrier charges may apply.")
+                if !relay.sims.isEmpty { SIMPicker(sims: relay.sims, selection: $subscription) }
+                Text("Sends through your Android phone. Carrier charges may apply.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -233,7 +267,7 @@ private struct SMSComposer: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") {
-                        if relay.sendSMS(to: recipient, body: message) { dismiss() }
+                        if relay.sendSMS(to: recipient, body: message, subscription: subscription) { dismiss() }
                         else { showError = true }
                     }
                     .disabled(recipient.isEmpty || message.isEmpty || !relay.connected || !relay.canSendSMS)
@@ -249,6 +283,7 @@ private struct SMSComposer: View {
 }
 
 private struct HistoryView: View {
+    let relay: Relay
     let history: [HistoryItem]
     @State private var query = ""
 
@@ -265,6 +300,16 @@ private struct HistoryView: View {
                     Text(item.date, format: .dateTime.month().day().hour().minute())
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !item.number.isEmpty {
+                        HStack {
+                            Button("Call", systemImage: "phone") { _ = relay.dial(item.number) }
+                                .buttonStyle(.borderless)
+                                .disabled(!relay.canDial || relay.activeCall != nil || relay.ringingCall != nil)
+                            NavigationLink("Message", systemImage: "message") {
+                                ConversationView(relay: relay, key: MessageThread.key(item.number), number: item.number)
+                            }
+                        }
+                    }
                 }
             }
         }

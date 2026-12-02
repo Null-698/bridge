@@ -103,6 +103,7 @@ final class VoiceLink {
     private let format: AVAudioFormat
     private let wire: VoiceDatagrams
     private let transport: VoiceTransport
+    private let managedSession: Bool
     private let onError: (String) -> Void
     private var candidates: [NWConnection] = []
     private var peer: NWConnection?
@@ -117,11 +118,12 @@ final class VoiceLink {
     private var created = Date()
     private var lastReceived = Date()
 
-    init(key: Data, transport: VoiceTransport, onError: @escaping (String) -> Void) throws {
+    init(key: Data, transport: VoiceTransport, managedSession: Bool, onError: @escaping (String) -> Void) throws {
         guard key.count == 16, let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else {
             throw VoiceError.malformed
         }
         self.transport = transport
+        self.managedSession = managedSession
         self.wire = VoiceDatagrams(key: key, frameBytes: transport == .bluetooth ? BluetoothVoiceCodec.frameBytes : VoiceDatagrams.frameBytes)
         self.format = format
         self.onError = onError
@@ -228,9 +230,11 @@ final class VoiceLink {
 
     private func startAudio() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        try session.setActive(true)
-        sessionActive = true
+        if !managedSession {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try session.setActive(true)
+            sessionActive = true
+        }
         let input = engine.inputNode
         try? input.setVoiceProcessingEnabled(true)
         let microphone = input.outputFormat(forBus: 0)

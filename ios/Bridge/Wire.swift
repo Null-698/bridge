@@ -30,6 +30,32 @@ struct Packet: Codable {
     var bluetoothAudio: Bool?
     var historyType: String?
     var duration: Int?
+    var callAlerts: Bool?
+    var account: String?
+    var subscription: Int?
+    var canRing: Bool?
+    var canUssd: Bool?
+    var battery: Int?
+    var charging: Bool?
+    var sims: [SIM]?
+    var callAccounts: [CallAccount]?
+    var success: Bool?
+    var delivery: Bool?
+}
+
+struct SIM: Codable, Identifiable {
+    let id: Int
+    let slot: Int
+    let label: String
+    let carrier: String?
+    let signal: Int?
+
+    var title: String { label.isEmpty ? "SIM \(slot + 1)" : label }
+}
+
+struct CallAccount: Codable, Identifiable {
+    let id: String
+    let label: String
 }
 
 enum WireError: Error {

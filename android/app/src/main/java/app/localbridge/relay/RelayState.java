@@ -49,8 +49,22 @@ final class RelayState {
     }
 
     static void result(Context context, String request, String status) {
+        result(context, request, false, status);
+    }
+
+    static void result(Context context, String request, boolean success, String status) {
         try {
-            record(context, event("command_result", "", status).put("request", request));
+            record(context, event("command_result", "", status).put("request", request).put("success", success));
+            RelayService.flushPending();
+        } catch (JSONException ignored) {
+            // Status fields are locally generated strings.
+        }
+    }
+
+    static void delivery(Context context, String request) {
+        try {
+            record(context, event("command_result", "", "Carrier confirmed SMS delivery.")
+                    .put("request", request).put("success", true).put("delivery", true));
             RelayService.flushPending();
         } catch (JSONException ignored) {
             // Status fields are locally generated strings.

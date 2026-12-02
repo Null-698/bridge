@@ -9,11 +9,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.telephony.SmsManager;
+import android.telephony.SmsMessage;
 import android.telephony.SubscriptionManager;
 import java.util.ArrayList;
 
 public final class SmsSentReceiver extends BroadcastReceiver {
     private static final String ACTION = "app.localbridge.relay.SMS_SENT";
+    private static final String DELIVERED = "app.localbridge.relay.SMS_DELIVERED";
     private static final String DELIMITER = ":";
     private static final long EXPIRY_MS = 24 * 60 * 60 * 1000L;
 
@@ -26,9 +28,13 @@ public final class SmsSentReceiver extends BroadcastReceiver {
     }
 
     @SuppressLint("MissingPermission")
-    static void send(Context context, String request, String number, String body) {
+    static void send(Context context, String request, String number, String body, int selectedSubscription) {
         SmsManager manager = context.getSystemService(SmsManager.class);
-        int subscription = SubscriptionManager.getDefaultSmsSubscriptionId();
+        if (selectedSubscription >= 0 && !DeviceTools.activeSIM(context, selectedSubscription)) {
+            RelayState.result(context, request, "The selected SMS SIM is no longer available.");
+            return;
+        }
+        int subscription = selectedSubscription >= 0 ? selectedSubscription : SubscriptionManager.getDefaultSmsSubscriptionId();
         if (manager == null || !SubscriptionManager.isValidSubscriptionId(subscription)) {
             RelayState.result(context, request, "Choose a default SMS SIM on Android, then try again.");
             return;
@@ -53,21 +59,26 @@ public final class SmsSentReceiver extends BroadcastReceiver {
                     write.remove(entry.getKey());
                 }
             }
-            if (!write.putString(request, now + DELIMITER + parts.size() + DELIMITER + "0").commit()) {
+            String progress = now + DELIMITER + parts.size() + DELIMITER + "0";
+            if (!write.putString(request, progress).putString(request + ":delivery", progress).commit()) {
                 RelayState.result(context, request, "Android couldn’t prepare the SMS.");
                 return;
             }
 
             var sent = new ArrayList<PendingIntent>();
+            var delivered = new ArrayList<PendingIntent>();
             for (int i = 0; i < parts.size(); i++) {
                 var intent = new Intent(context, SmsSentReceiver.class).setAction(ACTION)
                         .setData(Uri.parse("bridge://sms/" + request + "/" + i));
                 sent.add(PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
+                // The system SMS dispatcher fills this explicit, one-shot intent with the status PDU.
+                var receipt = new Intent(intent).setAction(DELIVERED);
+                delivered.add(PendingIntent.getBroadcast(context, 0, receipt, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_ONE_SHOT));
             }
-            if (parts.size() == 1) manager.sendTextMessage(number, null, parts.get(0), sent.get(0), null);
-            else manager.sendMultipartTextMessage(number, null, parts, sent, null);
+            if (parts.size() == 1) manager.sendTextMessage(number, null, parts.get(0), sent.get(0), delivered.get(0));
+            else manager.sendMultipartTextMessage(number, null, parts, sent, delivered);
         } catch (RuntimeException error) {
-            state.edit().putString(request, System.currentTimeMillis() + DELIMITER + "done").commit();
+            state.edit().putString(request, System.currentTimeMillis() + DELIMITER + "done").remove(request + ":delivery").commit();
             RelayState.result(context, request, "Android couldn’t send the SMS. Check its SMS permission and SIM.");
         }
     }
@@ -82,22 +93,43 @@ public final class SmsSentReceiver extends BroadcastReceiver {
         }
     }
 
+    private static boolean delivered(Intent intent) {
+        var pdu = intent.getByteArrayExtra("pdu");
+        if (pdu == null) return false;
+        try {
+            var message = SmsMessage.createFromPdu(pdu, intent.getStringExtra("format"));
+            if (message == null || !message.isStatusReportMessage()) return false;
+            // 3GPP TP-Status zero means received by the destination. 3GPP2 reports use the same zero success value.
+            return message.getStatus() == 0;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         Uri data = intent.getData();
-        if (!ACTION.equals(intent.getAction()) || data == null || data.getPathSegments().size() != 2) return;
+        boolean delivery = DELIVERED.equals(intent.getAction());
+        if ((!delivery && !ACTION.equals(intent.getAction())) || data == null || data.getPathSegments().size() != 2) return;
         String request = data.getPathSegments().get(0);
         var state = tracking(context);
-        String record = state.getString(request, "");
+        String key = delivery ? request + ":delivery" : request;
+        String record = state.getString(key, "");
         String[] progress = record.split(DELIMITER);
         if (progress.length != 3) return;
         int outstanding = Integer.parseInt(progress[1]) - 1;
-        int failed = Integer.parseInt(progress[2]) + (getResultCode() == Activity.RESULT_OK ? 0 : 1);
+        boolean success = delivery ? delivered(intent) : getResultCode() == Activity.RESULT_OK;
+        int failed = Integer.parseInt(progress[2]) + (success ? 0 : 1);
         if (outstanding != 0) {
-            state.edit().putString(request, progress[0] + DELIMITER + outstanding + DELIMITER + failed).commit();
+            state.edit().putString(key, progress[0] + DELIMITER + outstanding + DELIMITER + failed).commit();
             return;
         }
-        state.edit().putString(request, progress[0] + DELIMITER + "done").commit();
-        RelayState.result(context, request, failed == 0
+        state.edit().putString(key, progress[0] + DELIMITER + "done").commit();
+        if (delivery) {
+            if (failed == 0) RelayState.delivery(context, request);
+            return;
+        }
+        if (failed != 0) state.edit().remove(request + ":delivery").commit();
+        RelayState.result(context, request, failed == 0, failed == 0
                 ? "SMS sent from Android." : "Android reported that one or more SMS parts failed to send.");
     }
 }

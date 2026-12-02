@@ -12,6 +12,8 @@
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Bridge pairs with your Android phone to receive its calls, messages, and contacts.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Bridge uses Face ID to protect access to your calls and messages.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Bridge sends your microphone audio to the paired Android phone during calls you route to this iPhone.</string>
     <key>NSLocalNetworkUsageDescription</key>
