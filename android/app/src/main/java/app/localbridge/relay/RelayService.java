@@ -37,6 +37,8 @@ import org.json.JSONObject;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -90,7 +92,12 @@ public final class RelayService extends Service {
     private String ringingCall;
     private String pendingAnswer;
     private String activeCall;
+    private List<BridgeInCallService.Entry> managedCalls = List.of();
+    private final HashSet<String> alertedCalls = new HashSet<>();
+    private record PendingPhoneAction(String request, String callId, String command) {}
+    private PendingPhoneAction pendingPhoneAction;
     private RootCallAudio callAudio;
+    private WirelessDebugAudio wirelessAudio;
     private String audioAttempt;
     private boolean sendingAudio;
 
@@ -122,7 +129,7 @@ public final class RelayService extends Service {
     }
 
     private boolean filesAvailable() {
-        return authenticated && activeCall == null && ringingCall == null && FileRelay.enabled(this);
+        return authenticated && activeCall == null && ringingCall == null && managedCalls.isEmpty() && FileRelay.enabled(this);
     }
 
     static void setHotspot(boolean enabled) {
@@ -133,6 +140,28 @@ public final class RelayService extends Service {
     static String hotspotStatus() {
         var relay = instance;
         return relay == null ? "Start the relay to use a local hotspot." : relay.deviceTools.hotspotStatus();
+    }
+
+    static String wirelessAudioCommand() {
+        var relay = instance;
+        return relay == null || relay.wirelessAudio == null ? null : relay.wirelessAudio.command();
+    }
+
+    static boolean wirelessAudioReady() {
+        var relay = instance;
+        return relay != null && relay.wirelessAudio != null && relay.wirelessAudio.ready();
+    }
+
+    static void phoneCallsChanged(BridgeInCallService source) {
+        var relay = instance;
+        if (relay == null) return;
+        if (relay.usesPhoneRole()) relay.refreshManagedCalls(source.entries(true));
+        else if (!relay.managedCalls.isEmpty()) relay.refreshManagedCalls(List.of());
+    }
+
+    private boolean usesPhoneRole() {
+        var roles = getSystemService(android.app.role.RoleManager.class);
+        return roles != null && roles.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER);
     }
 
     static boolean isRunning() {
@@ -184,6 +213,13 @@ public final class RelayService extends Service {
                 fail("Could not publish the Bluetooth service.");
                 return START_NOT_STICKY;
             }
+            if (RelayState.preferences(this).getBoolean("wirelessAudio", false)) {
+                try {
+                    wirelessAudio = new WirelessDebugAudio(this);
+                } catch (java.io.IOException ignored) {
+                    // A failed optional helper leaves the Bluetooth relay and root audio available.
+                }
+            }
             instance = this;
             RelayState.preferences(this).edit().remove("error").apply();
             telephony = getSystemService(TelephonyManager.class);
@@ -197,6 +233,8 @@ public final class RelayService extends Service {
                     listeningForCalls = true;
                 }
             }
+            var phone = BridgeInCallService.current();
+            if (usesPhoneRole() && phone != null) refreshManagedCalls(phone.entries(true));
             return START_STICKY;
         } catch (RuntimeException error) {
             fail("Bridge could not start with the current phone permissions or Bluetooth state.");
@@ -397,8 +435,10 @@ public final class RelayService extends Service {
             authenticated = true;
             handler.removeCallbacks(authTimeout);
             send("ready", new JSONObject().put("challenge", challenge)
-                    .put("canAnswer", canAnswer()).put("canSendSMS", canSendSms())
-                    .put("canFiles", FileRelay.enabled(this)).put("canDial", canDial()).put("canRootAudio", wantsAudio()).put("bluetoothAudio", true));
+                    .put("canAnswer", canAnswer()).put("canManageCalls", usesPhoneRole() && canAnswer())
+                    .put("canSendSMS", canSendSms())
+                    .put("canFiles", FileRelay.enabled(this)).put("canDial", canDial()).put("canRootAudio", wantsAudio())
+                    .put("bluetoothAudio", true).put("opusAudio", OpusVoiceCodec.isAvailable()));
             publishCallState();
             publishDevice();
             handler.postDelayed(deviceUpdates, 60_000);
@@ -427,20 +467,33 @@ public final class RelayService extends Service {
         if ("history".equals(kind)) sendHistory();
         String callId = message.optString("callId");
         String attempt = message.optString("audioID", null);
-        if ("audio_start".equals(kind)) startAudio(callId, message.optString("audioTransport", "wifi"), attempt);
+        if ("audio_start".equals(kind)) startAudio(callId, message.optString("audioTransport", "wifi"),
+                "opus".equals(message.optString("audioCodec")), attempt);
         if ("audio_stop".equals(kind) && callId.equals(activeCall) && java.util.Objects.equals(audioAttempt, attempt)) {
             stopAudio("iPhone audio ended.");
         }
+        if ("dtmf".equals(kind)) {
+            var phone = BridgeInCallService.current();
+            if (phone != null && usesPhoneRole() && canAnswer()) phone.control(callId, kind, message.optString("body"), true);
+            return;
+        }
         if (switch (kind) {
-            case "answer", "send_sms", "dial", "hangup", "ussd", "find_phone", "quick_reply" -> true;
+            case "hold", "resume", "answer", "send_sms", "dial", "hangup", "ussd", "find_phone", "quick_reply" -> true;
             default -> false;
         }) {
             String request = message.getString("request");
             if (!request.matches("[0-9a-fA-F-]{36}")) return;
             switch (kind) {
-                case "answer" -> answer(request, callId);
+                case "hold", "resume" -> controlPhoneCall(request, callId, kind);
+                case "answer" -> {
+                    if (usesPhoneRole()) controlPhoneCall(request, callId, kind);
+                    else answer(request, callId);
+                }
                 case "dial" -> dial(request, message.optString("number"), message.optString("account"));
-                case "hangup" -> hangup(request, callId);
+                case "hangup" -> {
+                    if (usesPhoneRole()) controlPhoneCall(request, callId, kind);
+                    else hangup(request, callId);
+                }
                 case "quick_reply" -> quickReply(request, callId, message.optString("body"),
                         message.optInt("subscription", -1));
                 case "ussd" -> deviceTools.ussd(request, message.optString("body"), message.optInt("subscription", -1));
@@ -477,8 +530,8 @@ public final class RelayService extends Service {
 
     private boolean canAnswer() {
         return RelayState.preferences(this).getBoolean("answer", false)
-                && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
-                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+                && (usesPhoneRole() || (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED));
     }
 
     private boolean canSendSms() {
@@ -489,10 +542,21 @@ public final class RelayService extends Service {
     private void publishCallState() {
         if (!authenticated) return;
         try {
-            send("call_state", new JSONObject().put("callId", ringingCall).put("activeCall", activeCall)
+            var state = new JSONObject().put("callId", ringingCall).put("activeCall", activeCall)
                     .put("callWaiting", callWaiting)
                     .put("number", incomingNumber).put("name", incomingName)
-                    .put("callAlerts", RelayState.preferences(this).getBoolean("calls", true)));
+                    .put("callAlerts", RelayState.preferences(this).getBoolean("calls", true));
+            if (usesPhoneRole() && canAnswer()) {
+                var entries = new JSONArray();
+                boolean shareCaller = History.canRead(this, "callerID", Manifest.permission.READ_CALL_LOG);
+                for (var call : managedCalls) {
+                    entries.put(new JSONObject().put("id", call.id()).put("state", call.state())
+                            .put("number", shareCaller ? call.number() : "").put("name", shareCaller ? call.name() : "")
+                            .put("canHold", call.canHold()));
+                }
+                state.put("phoneCalls", entries);
+            }
+            send("call_state", state);
         } catch (JSONException ignored) {
             // The ringing identifier is created locally.
         }
@@ -504,8 +568,12 @@ public final class RelayService extends Service {
     }
 
     private boolean wantsAudio() {
-        return RelayState.preferences(this).getBoolean("rootAudio", false)
+        return (rootAudioEnabled() || wirelessAudio != null)
                 && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean rootAudioEnabled() {
+        return RelayState.preferences(this).getBoolean("rootAudio", false);
     }
 
     private void dial(String request, String number, String account) {
@@ -523,7 +591,7 @@ public final class RelayService extends Service {
                 RelayState.result(this, request, "Place this call directly on Android.");
                 return;
             }
-            if (activeCall != null || ringingCall != null) {
+            if (activeCall != null || ringingCall != null || managedCalls.stream().anyMatch(call -> "dialing".equals(call.state()))) {
                 RelayState.result(this, request, "There is already a call on Android.");
                 return;
             }
@@ -545,7 +613,7 @@ public final class RelayService extends Service {
 
     @SuppressWarnings("deprecation")
     private void quickReply(String request, String callId, String body, int subscription) {
-        if (!canAnswer() || !canSendSms() || callWaiting || !callId.equals(ringingCall) || incomingNumber == null
+        if (!canAnswer() || !canSendSms() || (callWaiting && !usesPhoneRole()) || !callId.equals(ringingCall) || incomingNumber == null
                 || !incomingNumber.matches("\\+?[0-9]{3,20}") || body.isBlank() || body.length() > 900) {
             RelayState.result(this, request, "That call doesn’t have a usable SMS number, or SMS sending is disabled.");
             return;
@@ -557,7 +625,10 @@ public final class RelayService extends Service {
                 RelayState.result(this, request, "The selected SMS SIM is no longer available.");
                 return;
             }
-            if (telecom == null || !telecom.endCall()) {
+            var phone = BridgeInCallService.current();
+            boolean declined = usesPhoneRole() ? phone != null && phone.control(callId, "hangup", null, true)
+                    : telecom != null && telecom.endCall();
+            if (!declined) {
                 RelayState.result(this, request, "Android couldn’t decline the call.");
                 return;
             }
@@ -583,10 +654,10 @@ public final class RelayService extends Service {
         }
     }
 
-    private void startAudio(String callId, String transport, String attempt) {
+    private void startAudio(String callId, String transport, boolean requestedOpus, String attempt) {
         if (attempt != null && !attempt.matches("[0-9a-fA-F-]{36}")) return;
-        if (!wantsAudio() || activeCall == null || !activeCall.equals(callId) || ringingCall != null) {
-            audioState("Enable root audio on Android and connect an active call first.", false, true, attempt);
+        if (!wantsAudio() || activeCall == null || !activeCall.equals(callId)) {
+            audioState("Enable call audio on Android and connect an active call first.", false, true, attempt);
             return;
         }
         if (!"bluetooth".equals(transport) && !"wifi".equals(transport)) {
@@ -595,13 +666,18 @@ public final class RelayService extends Service {
         }
         if (callAudio != null) return;
         boolean bluetooth = "bluetooth".equals(transport);
-        if (bluetooth && (!voiceSubscribed || payloadSize < VOICE_PACKET)) {
+        boolean preferOpus = requestedOpus && OpusVoiceCodec.isAvailable();
+        if (!rootAudioEnabled() && !wirelessAudioReady()) {
+            audioState("Start the Wireless debugging helper from Bridge on Android.", false, true, attempt);
+            return;
+        }
+        if (bluetooth && (!voiceSubscribed || payloadSize < RootCallAudio.packetSize(preferOpus))) {
             audioState("The Bluetooth audio channel is unavailable on this link. Reconnect or choose Wi-Fi.", false, true, attempt);
             return;
         }
         try {
             audioAttempt = attempt;
-            callAudio = new RootCallAudio(this, bluetooth ? this::queueVoice : null, (session, status, running, ended) -> handler.post(() -> {
+            callAudio = new RootCallAudio(this, bluetooth ? this::queueVoice : null, preferOpus, (session, status, running, ended) -> handler.post(() -> {
                 if (callAudio != session) return;
                 if (ended) {
                     callAudio = null;
@@ -609,6 +685,11 @@ public final class RelayService extends Service {
                 }
                 audioState(status, running, ended, attempt);
             }));
+            callAudio.useWirelessDebugging(wirelessAudio, rootAudioEnabled());
+            if (bluetooth && payloadSize < callAudio.bluetoothPacketSize()) {
+                stopAudio("This Bluetooth link cannot carry the fallback codec. Reconnect or choose Wi-Fi.");
+                return;
+            }
             send("audio_offer", callAudio.offer().put("activeCall", callId).put("audioID", attempt));
             if (callAudio != null) callAudio.start();
         } catch (Exception error) {
@@ -864,6 +945,7 @@ public final class RelayService extends Service {
         if (listeningForCalls) telephony.unregisterTelephonyCallback(calls);
         unregisterCallerID();
         stopAudio("Android relay stopped.");
+        if (wirelessAudio != null) wirelessAudio.close();
         deviceTools.setHotspot(false, () -> {});
         deviceTools.stopRinging();
         if (canUseBluetooth()) {
@@ -894,9 +976,83 @@ public final class RelayService extends Service {
         }
     }
 
+    private void refreshManagedCalls(List<BridgeInCallService.Entry> entries) {
+        managedCalls = entries;
+        if (!entries.isEmpty()) files.stopForCall();
+        var ringing = entries.stream().filter(call -> "ringing".equals(call.state())).findFirst().orElse(null);
+        var active = entries.stream().filter(call -> "active".equals(call.state())).findFirst().orElse(null);
+        ringingCall = ringing == null ? null : ringing.id();
+        callWaiting = ringing != null && (active != null || entries.stream().anyMatch(call -> "held".equals(call.state())));
+        String next = active == null ? null : active.id();
+        boolean changed = !Objects.equals(next, activeCall);
+        activeCall = next;
+        if (changed) stopAudio("The active Android call changed.");
+        boolean shareCaller = History.canRead(this, "callerID", Manifest.permission.READ_CALL_LOG);
+        incomingNumber = ringing == null || !shareCaller ? null : ringing.number();
+        incomingName = ringing == null || !shareCaller ? null : ringing.name();
+        if (shareCaller && ringing != null && incomingName.isEmpty()) incomingName = contactName(incomingNumber);
+        publishCallState();
+        confirmPhoneAction();
+        var live = new HashSet<String>();
+        for (var entry : entries) live.add(entry.id());
+        alertedCalls.retainAll(live);
+        if (ringing != null && alertedCalls.add(ringing.id()) && RelayState.preferences(this).getBoolean("calls", true)) {
+            try {
+                RelayState.record(this, RelayState.event("call", incomingNumber == null ? "" : incomingNumber,
+                        callWaiting ? "Waiting call on Android" : "Incoming call on Android").put("id", ringing.id()));
+                flush();
+            } catch (JSONException ignored) {
+                // The call remains available in the current state.
+            }
+        }
+    }
+
+    private void controlPhoneCall(String request, String callId, String command) {
+        var phone = BridgeInCallService.current();
+        if (pendingPhoneAction != null || !usesPhoneRole() || !canAnswer() || phone == null) {
+            RelayState.result(this, request, "Enable call controls and make Bridge the default Phone app on Android.");
+            return;
+        }
+        var action = new PendingPhoneAction(request, callId, command);
+        pendingPhoneAction = action;
+        if (!phone.control(callId, command, null, true)) {
+            pendingPhoneAction = null;
+            RelayState.result(this, request, "Android cannot perform this action on the selected call.");
+            return;
+        }
+        handler.postDelayed(() -> {
+            if (pendingPhoneAction != action) return;
+            pendingPhoneAction = null;
+            RelayState.result(this, request, "Android did not confirm the call action.");
+        }, 6500);
+    }
+
+    private void confirmPhoneAction() {
+        var action = pendingPhoneAction;
+        if (action == null) return;
+        String current = managedCalls.stream().filter(call -> action.callId().equals(call.id()))
+                .map(BridgeInCallService.Entry::state).findFirst().orElse("");
+        String expected = switch (action.command()) {
+            case "answer", "resume" -> "active";
+            case "hold" -> "held";
+            case "hangup" -> "";
+            default -> null;
+        };
+        if (!current.equals(expected) && !current.isEmpty()) return;
+        pendingPhoneAction = null;
+        boolean confirmed = current.equals(expected);
+        RelayState.result(this, action.request(), confirmed,
+                confirmed ? "Android confirmed the call action." : "The Android call ended before the action completed.");
+    }
+
     private int previousCallState = TelephonyManager.CALL_STATE_IDLE;
 
     private void handleCallState(int state, String number) {
+        if (usesPhoneRole()) {
+            if (state != TelephonyManager.CALL_STATE_IDLE) files.stopForCall();
+            return;
+        }
+        if (!managedCalls.isEmpty()) refreshManagedCalls(List.of());
         if (previousCallState == state) return;
         previousCallState = state;
         if (state != TelephonyManager.CALL_STATE_IDLE) files.stopForCall();

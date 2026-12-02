@@ -29,7 +29,7 @@ sed 's/<manifest xmlns:/<manifest package="app.localbridge.relay" xmlns:/' \
     "$app/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 "$tools/aapt2" compile --dir "$app/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$work/AndroidManifest.xml" \
-    --min-sdk-version 33 --target-sdk-version 35 --version-code 5 --version-name 0.5.0 \
+    --min-sdk-version 33 --target-sdk-version 35 --version-code 6 --version-name 0.6.0 \
     --java "$work/generated" -o "$work/unsigned.apk" "$work/resources.zip"
 
 mapfile -d '' sources < <(find "$app/java" "$work/generated" -name '*.java' -print0)
@@ -37,7 +37,14 @@ javac --release 17 -encoding UTF-8 -cp "$platform:$zxing" -d "$work/classes" "${
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
 "$tools/d8" --min-api 33 --lib "$platform" --output "$work/dex" "${classes[@]}" "$zxing"
 zip -q -j "$work/unsigned.apk" "$work/dex/classes.dex"
-"$tools/zipalign" -f -p 4 "$work/unsigned.apk" "$work/aligned.apk"
+bash "$root/scripts/build-opus.sh" android "$work/opus"
+mkdir -p "$work/opus/assets"
+cp "$root/native/licenses/OPUS-LICENSE.txt" "$work/opus/assets/"
+(
+    cd "$work/opus"
+    zip -0qr "$work/unsigned.apk" lib assets
+)
+"$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 
 keytool -genkeypair -keystore "$work/debug.keystore" -storepass android -keypass android \
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \

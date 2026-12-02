@@ -6,12 +6,23 @@ android {
     namespace 'app.localbridge.relay'
     compileSdk 35
 
+    externalNativeBuild {
+        cmake {
+            path file("../../native/CMakeLists.txt")
+            version "3.22.1"
+        }
+    }
+
+    sourceSets {
+        main.assets.srcDir "../../native/licenses"
+    }
+
     defaultConfig {
         applicationId 'app.localbridge.relay'
         minSdk 33
         targetSdk 35
-        versionCode 5
-        versionName '0.5.0'
+        versionCode 6
+        versionName '0.6.0'
     }
 
     compileOptions {

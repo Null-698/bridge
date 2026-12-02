@@ -28,10 +28,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 @main
 struct BridgeApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var systemCommunication = SystemCommunication()
 
     var body: some Scene {
         WindowGroup {
             BridgePrivacyGate(relay: Relay.shared)
+                .environment(systemCommunication)
+                .onOpenURL(perform: systemCommunication.receive)
+                .onContinueUserActivity(SystemCommunication.startCall, perform: systemCommunication.receive)
+                .onContinueUserActivity(SystemCommunication.startAudioCall, perform: systemCommunication.receive)
                 .tint(Color(red: 0.03, green: 0.40, blue: 0.33))
         }
     }
@@ -41,8 +46,8 @@ struct BridgeView: View {
     let relay: Relay
     @State private var key = ""
     @State private var confirmingForget = false
-    @State private var composing = false
-    @State private var dialing = false
+    @Environment(SystemCommunication.self) private var systemCommunication
+    @State private var communicationSheet: SystemCommunication.Request?
     @State private var scanning = false
     @State private var keypad = false
     @State private var quickReply = false
@@ -96,13 +101,16 @@ struct BridgeView: View {
                 }
             }
             .navigationTitle("Bridge")
-            .sheet(isPresented: $composing) {
-                SMSComposer(relay: relay)
+            .sheet(item: $communicationSheet, onDismiss: showSystemRequest) { request in
+                switch request.action {
+                case .call:
+                    DialSheet(relay: relay, number: request.number)
+                case .message:
+                    SMSComposer(relay: relay, recipient: request.number)
+                }
             }
-            .sheet(isPresented: $dialing) {
-                DialSheet(relay: relay)
-            }
-            .sheet(isPresented: $keypad) {
+            .onChange(of: systemCommunication.pending, initial: true) { _, _ in showSystemRequest() }
+            .sheet(isPresented: $keypad, onDismiss: showSystemRequest) {
                 VStack(spacing: 20) {
                     Text("Call keypad").font(.title2)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
@@ -123,12 +131,20 @@ struct BridgeView: View {
                     Button(choice) { _ = relay.quickReply(choice) }
                 }
             }
-            .sheet(isPresented: $scanning) {
+            .sheet(isPresented: $scanning, onDismiss: showSystemRequest) {
                 PairingScanner { code in
                     scanning = false
                     key = code
                 }
                 .ignoresSafeArea()
+            }
+            .alert("Phone number unavailable", isPresented: Binding(
+                get: { systemCommunication.invalidHandle },
+                set: { if !$0 { systemCommunication.dismissInvalidHandle() } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Bridge can call and text phone numbers through your Android SIM.")
             }
             .alert("QR scanner unavailable", isPresented: $scannerUnavailable) {
                 Button("OK", role: .cancel) {}
@@ -139,6 +155,18 @@ struct BridgeView: View {
                 Button("Forget and clear", role: .destructive) { Task { await relay.forget() } }
             }
         }
+    }
+
+    private func showSystemRequest() {
+        guard let pending = systemCommunication.pending else { return }
+        if let current = communicationSheet {
+            if current.action == pending.action && current.number == pending.number {
+                _ = systemCommunication.takeRequest()
+            }
+            return
+        }
+        guard !keypad, !scanning else { return }
+        communicationSheet = systemCommunication.takeRequest()
     }
 
     private func isFavorite(_ contact: Contact) -> Bool {
@@ -157,10 +185,10 @@ struct BridgeView: View {
             if relay.ringingCall != nil {
                 Label(relay.incomingName ?? relay.incomingNumber.flatMap { $0.isEmpty ? nil : $0 }
                       ?? "Android phone is ringing", systemImage: "phone.arrow.down.left")
-                if relay.callWaiting {
+                if relay.callWaiting && !relay.canManageCalls {
                     Text("Use Android to manage the waiting call.").font(.footnote)
                 } else if relay.canAnswer {
-                    Button("Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
+                    Button(relay.callWaiting ? "Answer waiting call" : "Answer on Android", systemImage: "phone.fill", action: relay.answerCall)
                         .disabled(relay.pendingAnswer != nil)
                     Button("Decline", systemImage: "phone.down", role: .destructive, action: relay.endCall)
                         .disabled(relay.pendingAnswer != nil)
@@ -170,7 +198,8 @@ struct BridgeView: View {
                     }
                 }
             }
-            if relay.activeCall != nil {
+            ManagedCallControls(relay: relay)
+            if let activeCall = relay.activeCall {
                 Label("Call active on Android", systemImage: "phone.connection")
                 if relay.canRootAudio {
                     if relay.audioRequested {
@@ -186,8 +215,10 @@ struct BridgeView: View {
                         }
                     }
                 }
-                if relay.audioRunning {
+                if relay.audioRunning || relay.canManageCalls {
                     Button("Call keypad", systemImage: "circle.grid.3x3") { keypad = true }
+                }
+                if relay.audioRunning {
                     Button(relay.microphoneMuted ? "Unmute iPhone" : "Mute iPhone",
                            systemImage: relay.microphoneMuted ? "mic.slash.fill" : "mic",
                            action: relay.toggleMicrophone)
@@ -195,18 +226,23 @@ struct BridgeView: View {
                            systemImage: relay.speakerEnabled ? "speaker.wave.3.fill" : "speaker.wave.2",
                            action: relay.toggleSpeaker)
                 }
-                if relay.canAnswer && !relay.callWaiting {
-                    Button("End call on Android", systemImage: "phone.down.fill", role: .destructive, action: relay.endCall)
+                if relay.canAnswer && (!relay.callWaiting || relay.canManageCalls) {
+                    Button("End call on Android", systemImage: "phone.down.fill", role: .destructive) { relay.endCall(activeCall) }
                         .disabled(relay.pendingAnswer != nil)
                 }
             }
             if let result = relay.callResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
             if let result = relay.audioStatus { Text(result).font(.footnote).foregroundStyle(.secondary) }
             if relay.canDial {
-                Button("Dial on Android", systemImage: "circle.grid.3x3") { dialing = true }
-                    .disabled(relay.activeCall != nil || relay.ringingCall != nil || relay.pendingAnswer != nil)
+                Button("Dial on Android", systemImage: "circle.grid.3x3") {
+                    communicationSheet = .init(action: .call)
+                }
+                    .disabled(relay.activeCall != nil || relay.ringingCall != nil || relay.pendingAnswer != nil
+                              || relay.phoneCalls.contains { $0.state == .dialing })
             }
-            Button("New SMS", systemImage: "square.and.pencil") { composing = true }
+            Button("New SMS", systemImage: "square.and.pencil") {
+                communicationSheet = .init(action: .message)
+            }
                 .disabled(!relay.connected || !relay.canSendSMS || relay.pendingSMS != nil)
             if relay.connected && !relay.canSendSMS {
                 Text("Allow SMS sending in Bridge on Android.").font(.footnote).foregroundStyle(.secondary)
@@ -265,6 +301,11 @@ private struct DialSheet: View {
     @State private var rejected = false
     @State private var account: String?
 
+    init(relay: Relay, number: String) {
+        self.relay = relay
+        _number = State(initialValue: number)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -281,7 +322,12 @@ private struct DialSheet: View {
                     if relay.dial(number, account: account) { dismiss() }
                     else { rejected = true }
                 }
-                .disabled(number.isEmpty || !relay.connected)
+                .disabled(number.isEmpty || !relay.connected || !relay.canDial)
+                if !relay.connected {
+                    Text("Connect to your Android phone to place the call.").foregroundStyle(.secondary)
+                } else if !relay.canDial {
+                    Text("Allow dialing in Bridge on Android.").foregroundStyle(.secondary)
+                }
                 if rejected { Text("Check the number and the Android connection.").foregroundStyle(.secondary) }
             }
             .navigationTitle("Dial")
@@ -302,6 +348,11 @@ private struct SMSComposer: View {
     @State private var showError = false
     @State private var subscription: Int?
 
+    init(relay: Relay, recipient: String) {
+        self.relay = relay
+        _recipient = State(initialValue: recipient)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -314,6 +365,11 @@ private struct SMSComposer: View {
                         .accessibilityLabel("Message")
                 }
                 if !relay.sims.isEmpty { SIMPicker(sims: relay.sims, selection: $subscription) }
+                if !relay.connected {
+                    Text("Connect to your Android phone to send the message.").foregroundStyle(.secondary)
+                } else if !relay.canSendSMS {
+                    Text("Allow SMS sending in Bridge on Android.").foregroundStyle(.secondary)
+                }
                 Text("Sends through your Android phone. Carrier charges may apply.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

@@ -32,6 +32,10 @@ struct Packet: Codable {
     var duration: Int?
     var callAlerts: Bool?
     var callWaiting: Bool?
+    var canManageCalls: Bool?
+    var phoneCalls: [PhoneCall]?
+    var opusAudio: Bool?
+    var audioCodec: String?
     var account: String?
     var subscription: Int?
     var canRing: Bool?
@@ -50,6 +54,15 @@ struct Packet: Codable {
     var photo: String?
     var hotspotName: String?
     var hotspotPassword: String?
+}
+
+struct PhoneCall: Codable, Identifiable {
+    enum State: String, Codable { case ringing, active, held, dialing }
+    let id: String
+    let state: State
+    let number: String
+    let name: String
+    let canHold: Bool
 }
 
 struct SIM: Codable, Identifiable {

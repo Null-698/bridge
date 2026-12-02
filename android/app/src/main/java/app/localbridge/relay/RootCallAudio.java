@@ -7,6 +7,8 @@ import android.os.SystemClock;
 import android.util.Base64;
 import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
@@ -42,6 +44,7 @@ final class RootCallAudio {
     private volatile long last = started;
     private volatile boolean established;
     private final VoiceWire wire;
+    private final OpusVoiceCodec opus;
     private final byte[] key = new byte[16];
     private final Set<String> hosts;
     private final String apk;
@@ -49,15 +52,20 @@ final class RootCallAudio {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ArrayBlockingQueue<byte[]> uplink = new ArrayBlockingQueue<>(5);
     private volatile SocketAddress peer;
-    private volatile java.lang.Process helper;
+    private WirelessDebugAudio wirelessDebugging;
+    private boolean allowRoot = true;
+    private volatile PcmLink helper;
     private volatile boolean ready;
 
     RootCallAudio(Context context, BluetoothSender bluetooth, Observer observer) throws IOException {
+        this(context, bluetooth, false, observer);
+    }
+
+    RootCallAudio(Context context, BluetoothSender bluetooth, boolean preferOpus, Observer observer) throws IOException {
         this.observer = observer;
         this.apk = context.getApplicationInfo().sourceDir;
         this.bluetooth = bluetooth;
         new SecureRandom().nextBytes(key);
-        wire = new VoiceWire(key, bluetooth == null ? RootAudioMain.FRAME : BluetoothVoiceCodec.FRAME_BYTES);
         if (bluetooth == null) {
             hosts = localAddresses(context);
             if (hosts.isEmpty()) throw new IOException("no local Wi-Fi address");
@@ -67,15 +75,33 @@ final class RootCallAudio {
             hosts = Set.of();
             socket = null;
         }
+        opus = preferOpus ? OpusVoiceCodec.open() : null;
+        int frameBytes = opus != null ? OpusVoiceCodec.FRAME_BYTES
+                : bluetooth == null ? RootAudioMain.FRAME : BluetoothVoiceCodec.FRAME_BYTES;
+        wire = new VoiceWire(key, frameBytes);
+    }
+
+    static int packetSize(boolean opus) {
+        return VoiceWire.OVERHEAD + (opus ? OpusVoiceCodec.FRAME_BYTES : BluetoothVoiceCodec.FRAME_BYTES);
+    }
+
+    int bluetoothPacketSize() {
+        return packetSize(opus != null);
     }
 
     boolean usesBluetooth() {
         return bluetooth != null;
     }
 
+    void useWirelessDebugging(WirelessDebugAudio wirelessDebugging, boolean allowRoot) {
+        this.wirelessDebugging = wirelessDebugging;
+        this.allowRoot = allowRoot;
+    }
+
     JSONObject offer() throws JSONException {
         var offer = new JSONObject().put("audioTransport", usesBluetooth() ? "bluetooth" : "wifi")
                 .put("audioKey", Base64.encodeToString(key, Base64.NO_WRAP));
+        if (opus != null) offer.put("audioCodec", "opus");
         if (socket != null) offer.put("hosts", new JSONArray(hosts)).put("port", socket.getLocalPort());
         return offer;
     }
@@ -96,7 +122,7 @@ final class RootCallAudio {
             return false;
         }
         if (established && !ready && now - started > 20_000) {
-            finish("The root helper did not start. Check Android’s root prompt.");
+            finish("Android did not open both call audio directions. Check the selected helper.");
             return false;
         }
         return true;
@@ -140,13 +166,14 @@ final class RootCallAudio {
                 peer = source;
                 established = true;
                 send(VoiceWire.HELLO, EMPTY);
-                new Thread(this::runHelper, "bridge-root-audio").start();
+                new Thread(this::runHelper, "bridge-android-audio").start();
             } else if (message.kind() == VoiceWire.HELLO) {
                 send(VoiceWire.HELLO, EMPTY);
             } else if (message.kind() == VoiceWire.BYE) {
                 finish("iPhone audio ended. Use Android for the call.");
             } else {
-                byte[] frame = usesBluetooth() ? BluetoothVoiceCodec.decode(message.payload()) : message.payload();
+                byte[] frame = opus != null ? opus.decode(message.payload())
+                        : usesBluetooth() ? BluetoothVoiceCodec.decode(message.payload()) : message.payload();
                 if (frame != null && !uplink.offer(frame)) {
                     uplink.poll();
                     uplink.offer(frame);
@@ -160,36 +187,62 @@ final class RootCallAudio {
     }
 
     private void runHelper() {
+        if (closed.get()) return;
+        boolean wirelessReady = wirelessDebugging != null && wirelessDebugging.ready();
         try {
-            if (closed.get()) return;
-            var process = new ProcessBuilder("su", "-c", rootCommand(apk))
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            helper = process;
-            if (closed.get()) {
-                process.destroy();
-                return;
-            }
-            try (var input = new BufferedInputStream(process.getInputStream())) {
-                if (!Arrays.equals(input.readNBytes(RootAudioMain.READY.length), RootAudioMain.READY)) {
-                    finish("Root was denied or this Android device doesn’t expose its cellular audio endpoints.");
-                    return;
-                }
-                ready = true;
-                observer.state(this, "Call audio is on the iPhone.", true, false);
-                new Thread(() -> writeMicrophone(process), "bridge-audio-uplink").start();
-                byte[] frame = new byte[RootAudioMain.FRAME];
-                while (!closed.get() && input.readNBytes(frame, 0, frame.length) == frame.length) {
-                    send(VoiceWire.PCM, usesBluetooth() ? BluetoothVoiceCodec.encode(frame) : frame);
+            if (wirelessReady) {
+                try {
+                    var connection = wirelessDebugging.startCall();
+                    if (relayAudio(new PcmLink(connection.getInputStream(), connection.getOutputStream(),
+                            connection, "Wireless debugging"))) return;
+                } catch (IOException error) {
+                    if (ready) throw error;
                 }
             }
-            finish("Android stopped supplying cellular audio.");
-        } catch (Exception error) {
-            finish("Bridge couldn’t start the Android root audio helper.");
+            if (allowRoot && !closed.get()) {
+                var process = new ProcessBuilder("su", "-c", WirelessDebugAudio.helperCommand(apk, ""))
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                if (relayAudio(new PcmLink(process.getInputStream(), process.getOutputStream(),
+                        process::destroy, "root"))) return;
+                finish("The root helper couldn’t open both cellular audio endpoints. Check Android’s root prompt.");
+            } else if (!closed.get()) {
+                finish(wirelessReady ? "Wireless debugging couldn’t open both cellular audio endpoints."
+                        : "Connect the Wireless debugging helper from Bridge on Android.");
+            }
+        } catch (IOException | GeneralSecurityException error) {
+            finish(ready ? "Android stopped supplying cellular audio." : "Bridge couldn’t start the Android audio helper.");
         }
     }
 
-    private void writeMicrophone(java.lang.Process process) {
-        try (var out = process.getOutputStream()) {
+    private boolean relayAudio(PcmLink link) throws IOException, GeneralSecurityException {
+        helper = link;
+        try (link; var input = new BufferedInputStream(link.input())) {
+            if (closed.get()) return true;
+            if (!Arrays.equals(input.readNBytes(RootAudioMain.READY.length), RootAudioMain.READY)) return false;
+            int route = input.read();
+            String routeName = switch (route) {
+                case RootAudioMain.FRAMEWORK -> "system audio";
+                case RootAudioMain.REDIRECTION -> "cellular redirection";
+                case RootAudioMain.TELEPHONY -> "telephony port";
+                default -> null;
+            };
+            if (routeName == null) return false;
+            ready = true;
+            observer.state(this, "Call audio connected via " + link.backend() + " · " + routeName, true, false);
+            new Thread(() -> writeMicrophone(link.output()), "bridge-audio-uplink").start();
+            byte[] frame = new byte[RootAudioMain.FRAME];
+            while (!closed.get() && input.readNBytes(frame, 0, frame.length) == frame.length) {
+                byte[] payload = opus != null ? opus.encode(frame)
+                        : usesBluetooth() ? BluetoothVoiceCodec.encode(frame) : frame;
+                if (payload != null) send(VoiceWire.PCM, payload);
+            }
+            finish("Android stopped supplying cellular audio.");
+            return true;
+        }
+    }
+
+    private void writeMicrophone(OutputStream output) {
+        try (var out = output) {
             while (!closed.get()) {
                 byte[] frame = uplink.poll(200, TimeUnit.MILLISECONDS);
                 if (frame != null) {
@@ -211,17 +264,19 @@ final class RootCallAudio {
 
     void finish(String reason) {
         if (!closed.compareAndSet(false, true)) return;
+        if (opus != null) opus.close();
         if (socket != null) socket.close();
-        java.lang.Process process = helper;
-        if (process != null) process.destroy();
+        PcmLink link = helper;
+        if (link != null) link.close();
         uplink.clear();
         observer.state(this, reason, false, true);
     }
 
-    private static String rootCommand(String apk) {
-        String classpath = apk.replace("'", "'\\''");
-        return "exec /system/bin/app_process '-Djava.class.path=" + classpath
-                + "' /system/bin --nice-name=bridge_call_audio " + RootAudioMain.class.getName();
+    private record PcmLink(InputStream input, OutputStream output, AutoCloseable connection, String backend)
+            implements AutoCloseable {
+        @Override public void close() {
+            try { connection.close(); } catch (Exception ignored) { }
+        }
     }
 
     static Set<String> localAddresses(Context context) throws IOException {

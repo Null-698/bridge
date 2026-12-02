@@ -1,0 +1,3 @@
+#include "Bridge.xcconfig"
+
+CODE_SIGN_ENTITLEMENTS = Bridge/DefaultApps.entitlements

@@ -7,7 +7,8 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 - Android 13 or later on a phone that supports Bluetooth LE advertising.
 - iPhone on iOS 17 or later, with Accessory Setup on iOS 18+ and the iOS 26 accessory relaunch path.
 - Incoming call alerts, dialing, answering and ending calls on Android, incoming and outgoing SMS, and contact sync on request. The Android SIM handles the call or SMS.
-- Native iPhone incoming call controls, optional caller ID, decline with SMS, and an in-call keypad when using iPhone audio.
+- Native iPhone incoming call controls, optional caller ID, and decline with SMS.
+- Hold, resume, answer waiting calls and carrier keypad tones when Bridge is Android’s default Phone app. Android still shows its local Phone screen and offers local controls.
 - SMS conversations, drafts, unread indicators, carrier delivery receipts when available, optional verification-code previews, and selection of the Android SIM for outgoing calls and replies.
 - Contact favorites, on-demand photos, and shortcuts from recent call and SMS history. The contact snapshot includes up to 300 phone-number entries.
 - Battery, carrier and signal status, low-battery and disconnect alerts, remote ring, and USSD requests. Enable each feature on Android or iPhone as applicable.
@@ -22,14 +23,32 @@ Bridge relays Android calls, SMS, and contacts to an iPhone. The phones pair ove
 4. Select **Sync Android contacts** on the iPhone after approving contact sharing on Android.
 5. Enable the Android permissions for the actions you want, then select **Start or update relay**. On iPhone, select **Answer on Android**, **Dial on Android**, or **New SMS**. Check the SMS send result in Bridge. Bridge shows when Android reports a successful send and when the carrier reports delivery.
 
+## Hold and call waiting
+
+In Bridge on Android, tap **Enable hold and call waiting** and choose Bridge as the Phone app. Enable **Answer and end calls on Android**, then tap **Start or update relay**. Bridge uses Android Telecom to track individual calls. On iPhone, hold the active call, answer a waiting call, or resume a held call when the carrier and Android expose that action. Android’s default app can be changed back in **Settings → Apps → Default apps**.
+
 ## Two-way call audio
 
-1. Install Bridge on an Android 13+ phone that already has a root manager. Enable **Route active call audio to iPhone using root** and start or update the relay.
+1. On Android, enable **Route active call audio to iPhone using root** if you have a root manager. You can also use **Wireless debugging** as described below.
 2. Keep **Bluetooth** selected for call audio. For the optional **Wi-Fi** mode, connect both phones to the same local network or the Android phone’s hotspot.
-3. Place or answer a regular call. Once the remote party is connected, tap **Use iPhone audio**. Allow microphone access on iPhone and grant the root request on Android. iPhone asks for Local Network access only when you choose Wi-Fi.
-4. Verify both directions of audio with the other caller. Use **Use Android audio** or disconnect Bridge to end the local audio session without ending the call.
+3. Place or answer a cellular call, then tap **Use iPhone audio**. Allow microphone access on iPhone and grant Bridge’s root request on Android if using that method.
+4. Verify each direction with the other caller. Use **Use Android audio** to return to Android without ending the call.
 
-To answer from the lock screen, enable **Native incoming call screen** in iPhone settings inside Bridge. Also enable answering on Android. Grant iPhone microphone access in advance if you want iPhone audio when answering from CallKit. The keypad sends tones through the active audio link and depends on the carrier accepting in-band tones. The bundled root helper handles PCM through private process pipes, and the normal app sends authenticated audio over dedicated Bluetooth GATT characteristics or encrypted UDP when Wi-Fi is selected. Bluetooth uses 20 ms IMA ADPCM voice frames with adaptive iPhone startup buffering and requires a negotiated GATT payload of at least 108 bytes. If that link is unavailable, Wi-Fi remains selectable. Use the iPhone mute and speaker controls, or use an iOS-supported Bluetooth headset. Android’s telephony stack must expose both call-audio endpoints to the helper. Root alone cannot supply missing device audio support. If Android refuses access, Bridge shows an error and you can continue the call on Android. Live calls, CallKit audio, and keypad tones need on-device testing. Use Android to manage a waiting call.
+Bridge automatically tries the framework’s cellular audio endpoints and, where Android exposes one, a telephony audio port. It probes capture and playback at supported rates. Bridge uses the same probe for every phone and does not pick by model. Opening the endpoints checks that Android accepts both streams. A conversation confirms whether voice travels in both directions on that phone and whether its local mic and speaker remain out of the path.
+
+Bridge 0.6 uses 20 ms Opus frames on both transports when both apps support them. Bluetooth needs at least 65 bytes of usable GATT payload with Opus. With an older peer, Bridge can use ADPCM on Bluetooth or PCM on Wi-Fi. [iTell’s device list](https://itellapp.com/en/phones) records results from iTell calls. Its vendor-specific audio routes can give different results on the same Android model.
+
+To answer from the lock screen, enable **Native incoming call screen** in Bridge on iPhone and enable answering calls on Android. Grant iPhone microphone access in advance if you want iPhone audio after answering with CallKit.
+
+### Wireless debugging audio
+
+On Android, enable **Route active call audio using Wireless debugging**, start the relay, then open **Show Wireless debugging setup**. Use Android’s standard Wireless debugging pairing and a trusted ADB client. This can be an Android terminal with current platform tools. Run the command Bridge displays and leave it running. Restarting the Android relay generates a new command.
+
+The helper uses Android’s shell audio permissions when the device grants them. Bridge tries enabled root as a fallback. Wireless debugging authorizes the Android-side helper and Bluetooth remains available for the call audio between phones.
+
+## Default calling and messaging on iPhone
+
+On iOS 18.2 or later, a signed build with the calling and messaging entitlements can be selected in **Settings → Apps → Default Apps**. A number selected in another app opens Bridge’s prefilled dial or SMS confirmation sheet. Bridge sends it using the paired Android SIM. Install using a provisioning profile that includes both entitlements and build with `-xcconfig ios/BridgeDefaultApps.xcconfig`. The unsigned GitHub artifact needs signing before installation.
 
 ## Android history
 

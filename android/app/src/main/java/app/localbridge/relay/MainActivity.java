@@ -20,6 +20,7 @@ public final class MainActivity extends Activity {
     private static final int ACCESS = 1;
     private static final int FILE = 2;
     private static final int HOTSPOT = 3;
+    private static final int PHONE_ROLE = 4;
     private TextView fileStatus;
     private TextView hotspotStatus;
     private Button acceptFile;
@@ -30,6 +31,8 @@ public final class MainActivity extends Activity {
             fileStatus.setText(RelayService.fileStatus());
             hotspotStatus.setText(RelayService.hotspotStatus());
             acceptFile.setEnabled(RelayService.incomingFile() != null);
+            wirelessAudioStatus.setText(RelayService.wirelessAudioReady() ? "Wireless debugging audio helper connected"
+                    : wirelessAudio.isChecked() ? "Wireless debugging audio helper not connected" : "Wireless debugging audio off");
             handler.postDelayed(this, 700);
         }
     };
@@ -45,6 +48,8 @@ public final class MainActivity extends Activity {
     private Switch remoteRing;
     private Switch ussd;
     private Switch rootAudio;
+    private Switch wirelessAudio;
+    private TextView wirelessAudioStatus;
     private Switch callHistory;
     private Switch callerID;
     private Switch smsHistory;
@@ -90,6 +95,7 @@ public final class MainActivity extends Activity {
         ussd = toggle(page, "Send carrier USSD requests", "ussd", false);
         answer = toggle(page, "Answer and end calls on Android", "answer", false);
         dial = toggle(page, "Place voice calls from this Android phone", "dial", false);
+        button(page, "Enable hold and call waiting", this::requestPhoneRole);
         rootAudio = toggle(page, "Route active call audio to iPhone using root", "rootAudio", false);
         rootAudio.setOnCheckedChangeListener((view, checked) -> {
             if (!checked) return;
@@ -101,6 +107,10 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Enable", null)
                     .show();
         });
+        wirelessAudio = toggle(page, "Route active call audio using Wireless debugging", "wirelessAudio", false);
+        wirelessAudioStatus = text("", 15);
+        page.addView(wirelessAudioStatus);
+        button(page, "Show Wireless debugging setup", this::showWirelessAudioSetup);
         files = toggle(page, "Transfer files over Wi-Fi", "files", false);
         sendSms = toggle(page, "Send SMS using this Android phone’s SIM", "sendSms", false);
         button(page, getString(R.string.start_relay), () -> {
@@ -109,7 +119,7 @@ public final class MainActivity extends Activity {
             require(permissions, Manifest.permission.BLUETOOTH_ADVERTISE);
             require(permissions, Manifest.permission.BLUETOOTH_CONNECT);
             require(permissions, Manifest.permission.POST_NOTIFICATIONS);
-            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || dial.isChecked() || callerID.isChecked()
+            if (calls.isChecked() || answer.isChecked() || rootAudio.isChecked() || wirelessAudio.isChecked() || dial.isChecked() || callerID.isChecked()
                     || files.isChecked() || sendSms.isChecked() || deviceStatus.isChecked() || ussd.isChecked()) {
                 require(permissions, Manifest.permission.READ_PHONE_STATE);
             }
@@ -162,6 +172,51 @@ public final class MainActivity extends Activity {
                 }).show());
     }
 
+    private void showWirelessAudioSetup() {
+        String command = RelayService.wirelessAudioCommand();
+        if (command == null) {
+            new AlertDialog.Builder(this).setTitle("Wireless debugging setup")
+                    .setMessage("Enable Wireless debugging audio above and start or update the relay first.")
+                    .setPositiveButton(getString(R.string.ok), null).show();
+            return;
+        }
+        var instructions = text("Enable Wireless debugging in Android Developer options. Pair and connect with a trusted ADB client, then run this command in that client and leave it running. Use the command shown each time Bridge’s relay is restarted.\n\n" + command, 14);
+        instructions.setPadding(dp(20), dp(8), dp(20), dp(8));
+        var scroll = new ScrollView(this);
+        scroll.addView(instructions);
+        var setup = new AlertDialog.Builder(this).setTitle("Wireless debugging setup").setView(scroll)
+                .setNegativeButton(getString(R.string.done), null)
+                .setPositiveButton("Copy command", (dialog, which) -> {
+                    var clipboard = getSystemService(android.content.ClipboardManager.class);
+                    if (clipboard == null) return;
+                    var clip = android.content.ClipData.newPlainText("Bridge audio helper", command);
+                    var extras = new android.os.PersistableBundle();
+                    extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                    clipboard.setPrimaryClip(clip);
+                }).create();
+        if (setup.getWindow() != null) setup.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        setup.show();
+    }
+
+    private void requestPhoneRole() {
+        var roles = getSystemService(android.app.role.RoleManager.class);
+        String role = android.app.role.RoleManager.ROLE_DIALER;
+        if (roles == null || !roles.isRoleAvailable(role)) {
+            status.setText("Android doesn't offer the default Phone app role.");
+            return;
+        }
+        if (roles.isRoleHeld(role)) {
+            status.setText("Bridge is the default Phone app. Enable Answer and end calls, then update the relay.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Use Bridge as Android’s Phone app?")
+                .setMessage("This lets Bridge manage hold, waiting calls and keypad tones. Bridge also handles the Android call screen and ringtone. You can change the default Phone app in Android Settings.")
+                .setNegativeButton(getString(R.string.cancel), null)
+                .setPositiveButton("Choose Phone app", (dialog, which) -> startActivityForResult(roles.createRequestRoleIntent(role), PHONE_ROLE))
+                .show();
+    }
+
     private void showPairingQR() {
         try {
             var writer = new com.google.zxing.qrcode.QRCodeWriter();
@@ -202,6 +257,10 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == FILE && result == RESULT_OK && data != null) RelayService.offerFile(data.getData());
+        if (request == PHONE_ROLE && result == RESULT_OK) {
+            answer.setChecked(true);
+            status.setText("Bridge is the default Phone app. Tap Start or update relay to enable remote controls.");
+        }
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -216,7 +275,8 @@ public final class MainActivity extends Activity {
         RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
                 .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
-                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("dial", dial.isChecked())
+                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("wirelessAudio", wirelessAudio.isChecked())
+                .putBoolean("dial", dial.isChecked())
                 .putBoolean("files", files.isChecked()).putBoolean("deviceStatus", deviceStatus.isChecked()).putBoolean("remoteRing", remoteRing.isChecked())
                 .putBoolean("ussd", ussd.isChecked()).putBoolean("callerID", callerID.isChecked()).putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
     }

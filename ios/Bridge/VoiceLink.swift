@@ -102,6 +102,7 @@ final class VoiceLink {
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
     private let wire: VoiceDatagrams
+    private let opus: OpusVoiceCodec?
     private let transport: VoiceTransport
     private let managedSession: Bool
     private let onError: (String) -> Void
@@ -123,13 +124,22 @@ final class VoiceLink {
     private var created = Date()
     private var lastReceived = Date()
 
-    init(key: Data, transport: VoiceTransport, managedSession: Bool, onError: @escaping (String) -> Void) throws {
+    init(key: Data, transport: VoiceTransport, useOpus: Bool = false, managedSession: Bool, onError: @escaping (String) -> Void) throws {
         guard key.count == 16, let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else {
             throw VoiceError.malformed
         }
         self.transport = transport
         self.managedSession = managedSession
-        self.wire = VoiceDatagrams(key: key, frameBytes: transport == .bluetooth ? BluetoothVoiceCodec.frameBytes : VoiceDatagrams.frameBytes)
+        let frameBytes: Int
+        if useOpus {
+            guard let opus = OpusVoiceCodec() else { throw VoiceError.audioUnavailable }
+            self.opus = opus
+            frameBytes = OpusVoiceCodec.frameBytes
+        } else {
+            self.opus = nil
+            frameBytes = transport == .bluetooth ? BluetoothVoiceCodec.frameBytes : VoiceDatagrams.frameBytes
+        }
+        self.wire = VoiceDatagrams(key: key, frameBytes: frameBytes)
         self.format = format
         self.onError = onError
     }
@@ -227,7 +237,9 @@ final class VoiceLink {
         }
         lastReceived = Date()
         if packet.kind == VoiceDatagrams.pcm {
-            let pcm = transport == .bluetooth ? BluetoothVoiceCodec.decode(packet.payload) : packet.payload
+            let pcm: Data?
+            if let opus { pcm = opus.decode(packet.payload) }
+            else { pcm = transport == .bluetooth ? BluetoothVoiceCodec.decode(packet.payload) : packet.payload }
             if let pcm { queuePlayback(pcm) }
         }
         if packet.kind == VoiceDatagrams.bye { fail("Android ended the audio link.") }
@@ -318,7 +330,13 @@ final class VoiceLink {
     }
 
     private func send(_ kind: UInt8, _ payload: Data = Data(), over connection: NWConnection? = nil) {
-        let body = kind == VoiceDatagrams.pcm && transport == .bluetooth ? BluetoothVoiceCodec.encode(payload) : payload
+        let body: Data
+        if kind == VoiceDatagrams.pcm, let opus {
+            guard let encoded = opus.encode(payload) else { return }
+            body = encoded
+        } else {
+            body = kind == VoiceDatagrams.pcm && transport == .bluetooth ? BluetoothVoiceCodec.encode(payload) : payload
+        }
         guard let packet = try? wire.seal(kind, body) else { return }
         if let bluetoothSender { bluetoothSender(packet) }
         else { (connection ?? peer)?.send(content: packet, completion: .idempotent) }

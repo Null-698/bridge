@@ -33,8 +33,17 @@ jobs:
           java -cp "$RUNNER_TEMP/bridge-codec" app.localbridge.relay.BluetoothCodecCheck
           javac --release 17 -d "$RUNNER_TEMP/bridge-codec" "$directory/FileCipher.java" scripts/FileCipherCheck.java
           java -cp "$RUNNER_TEMP/bridge-codec" app.localbridge.relay.FileCipherCheck
+      - name: Verify Opus framing on JVM
+        run: |
+          directory=android/app/src/main/java/app/localbridge/relay
+          output="$RUNNER_TEMP/bridge-opus-check"
+          bash scripts/build-opus.sh jvm-check "$output"
+          javac --release 17 -d "$output" "$directory/OpusVoiceCodec.java" "$directory/VoiceWire.java" scripts/OpusCodecCheck.java
+          java -Djava.library.path="$output" -cp "$output" app.localbridge.relay.OpusCodecCheck
       - name: Build and verify the APK
-        run: bash scripts/build-android.sh
+        run: |
+          export BRIDGE_OPUS_SOURCE="$RUNNER_TEMP/bridge-opus-check/build/_deps/opus-src"
+          bash scripts/build-android.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Bridge-Android
@@ -59,8 +68,17 @@ jobs:
           "$RUNNER_TEMP/bridge-codec"
           swiftc -parse-as-library ios/Bridge/FileCipher.swift scripts/FileCipherCheck.swift -o "$RUNNER_TEMP/bridge-file"
           "$RUNNER_TEMP/bridge-file"
+      - name: Verify Opus framing in Swift
+        run: |
+          output="$RUNNER_TEMP/bridge-opus-check"
+          bash scripts/build-opus.sh swift-check "$output"
+          swiftc -parse-as-library -import-objc-header native/bridge_opus.h \
+            ios/Bridge/OpusVoiceCodec.swift scripts/OpusCodecCheck.swift \
+            -L "$output" -lbridge_opus -lopus -o "$output/opus-check"
+          "$output/opus-check"
       - name: Compile for iPhone
         run: |
+          export BRIDGE_OPUS_SOURCE="$RUNNER_TEMP/bridge-opus-check/build/_deps/opus-src"
           xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "${RUNNER_TEMP}/bridge" \
             CODE_SIGNING_ALLOWED=NO build
