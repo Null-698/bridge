@@ -80,6 +80,7 @@ public final class RelayService extends Service {
     private int payloadSize = 20;
     private int chunkSize;
     private int cursor;
+    private int transientSendFailures;
     private boolean subscribed;
     private volatile boolean authenticated;
     private TelephonyManager telephony;
@@ -183,7 +184,10 @@ public final class RelayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (instance == this) return START_STICKY;
+        if (instance == this) {
+            reloadSettings();
+            return START_STICKY;
+        }
         startForeground(1, notification());
         var manager = getSystemService(BluetoothManager.class);
         var adapter = manager == null ? null : manager.getAdapter();
@@ -218,32 +222,73 @@ public final class RelayService extends Service {
                 fail("Could not publish the Bluetooth service.");
                 return START_NOT_STICKY;
             }
-            if (RelayState.preferences(this).getBoolean("wirelessAudio", false)) {
-                try {
-                    wirelessAudio = new WirelessDebugAudio(this);
-                } catch (java.io.IOException ignored) {
-                    // A failed optional helper leaves the Bluetooth relay and root audio available.
-                }
-            }
             instance = this;
             RelayState.preferences(this).edit().remove("error").apply();
             telephony = getSystemService(TelephonyManager.class);
-            if (telephony != null && (RelayState.preferences(this).getBoolean("calls", true) || canAnswer() || wantsAudio() || canDial() || FileRelay.enabled(this))
-                    && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
-                calls = new CallWatcher();
-                if (History.canRead(this, "callerID", Manifest.permission.READ_CALL_LOG)) {
-                    registerCallerID();
-                } else {
-                    telephony.registerTelephonyCallback(getMainExecutor(), calls);
-                    listeningForCalls = true;
-                }
-            }
-            var phone = BridgeInCallService.current();
-            if (usesPhoneRole() && phone != null) refreshManagedCalls(phone.entries(true));
+            reloadSettings();
             return START_STICKY;
         } catch (RuntimeException error) {
             fail("Bridge could not start with the current phone permissions or Bluetooth state.");
             return START_NOT_STICKY;
+        }
+    }
+
+    static void settingsChanged() {
+        var relay = instance;
+        if (relay != null) relay.handler.post(() -> {
+            if (instance == relay) relay.reloadSettings();
+        });
+    }
+
+    private void reloadSettings() {
+        var prefs = RelayState.preferences(this);
+        if (prefs.getBoolean("wirelessAudio", false) && wirelessAudio == null) {
+            try {
+                wirelessAudio = new WirelessDebugAudio(this);
+            } catch (java.io.IOException ignored) {
+                // Root audio and Bluetooth remain available when this optional helper cannot start.
+            }
+        } else if (!prefs.getBoolean("wirelessAudio", false) && wirelessAudio != null) {
+            wirelessAudio.close();
+            wirelessAudio = null;
+        }
+
+        boolean watch = telephony != null
+                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+        boolean showNumber = watch && History.canRead(this, "callerID", Manifest.permission.READ_CALL_LOG);
+        if ((!watch || showNumber) && listeningForCalls) {
+            telephony.unregisterTelephonyCallback(calls);
+            listeningForCalls = false;
+        }
+        if ((!watch || !showNumber) && callerID != null) unregisterCallerID();
+        try {
+            if (showNumber && callerID == null) {
+                registerCallerID();
+            } else if (watch && !showNumber && !listeningForCalls && callerID == null) {
+                calls = new CallWatcher();
+                telephony.registerTelephonyCallback(getMainExecutor(), calls);
+                listeningForCalls = true;
+            }
+        } catch (RuntimeException ignored) {
+            // Telecom callbacks and SMS continue if a device rejects phone-state registration.
+            callerID = null;
+        }
+        if (callAudio != null && !wantsAudio()) stopAudio("Android call audio was disabled.");
+        if (authenticated) send("capabilities", capabilities());
+        var phone = BridgeInCallService.current();
+        if (phone != null && usesPhoneRole()) refreshManagedCalls(phone.entries(true));
+        else publishCallState();
+        publishDevice();
+    }
+
+    private JSONObject capabilities() {
+        try {
+            return new JSONObject().put("canAnswer", canAnswer()).put("canManageCalls", usesPhoneRole() && canAnswer())
+                    .put("canSendSMS", canSendSms()).put("canFiles", FileRelay.enabled(this))
+                    .put("canDial", canDial()).put("canRootAudio", wantsAudio())
+                    .put("bluetoothAudio", true).put("opusAudio", OpusVoiceCodec.isAvailable());
+        } catch (JSONException error) {
+            throw new IllegalStateException(error);
         }
     }
 
@@ -259,7 +304,10 @@ public final class RelayService extends Service {
 
     @SuppressWarnings("deprecation")
     private void unregisterCallerID() {
-        if (callerID != null) telephony.listen(callerID, android.telephony.PhoneStateListener.LISTEN_NONE);
+        if (callerID != null) {
+            telephony.listen(callerID, android.telephony.PhoneStateListener.LISTEN_NONE);
+            callerID = null;
+        }
     }
 
     private boolean canUseBluetooth() {
@@ -410,6 +458,7 @@ public final class RelayService extends Service {
                 }
                 cursor += chunkSize;
                 chunkSize = 0;
+                transientSendFailures = 0;
                 if (cursor == outgoing.peekFirst().length) {
                     outgoing.removeFirst();
                     cursor = 0;
@@ -439,11 +488,7 @@ public final class RelayService extends Service {
             }
             authenticated = true;
             handler.removeCallbacks(authTimeout);
-            send("ready", new JSONObject().put("challenge", challenge)
-                    .put("canAnswer", canAnswer()).put("canManageCalls", usesPhoneRole() && canAnswer())
-                    .put("canSendSMS", canSendSms())
-                    .put("canFiles", FileRelay.enabled(this)).put("canDial", canDial()).put("canRootAudio", wantsAudio())
-                    .put("bluetoothAudio", true).put("opusAudio", OpusVoiceCodec.isAvailable()));
+            send("ready", capabilities().put("challenge", challenge));
             publishCallState();
             publishDevice();
             handler.postDelayed(deviceUpdates, 60_000);
@@ -578,7 +623,8 @@ public final class RelayService extends Service {
     }
 
     private boolean rootAudioEnabled() {
-        return RelayState.preferences(this).getBoolean("rootAudio", false);
+        var prefs = RelayState.preferences(this);
+        return prefs.getBoolean("rootAudio", false) && prefs.getBoolean("rootVerified", false);
     }
 
     private void dial(String request, String number, String account) {
@@ -608,10 +654,32 @@ public final class RelayService extends Service {
                     return;
                 }
                 options.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+            } else if (usesPhoneRole()
+                    && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+                var defaultLine = telecom.getDefaultOutgoingPhoneAccount("tel");
+                if (defaultLine == null) {
+                    var lines = telecom.getCallCapablePhoneAccounts().stream().filter(handle -> {
+                        var phoneAccount = telecom.getPhoneAccount(handle);
+                        return phoneAccount != null && phoneAccount.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION);
+                    }).collect(java.util.stream.Collectors.toList());
+                    if (lines.size() > 1) {
+                        RelayState.result(this, request, "Choose the Android SIM from the iPhone keypad first.");
+                        return;
+                    }
+                    if (lines.size() == 1) defaultLine = lines.get(0);
+                }
+                if (defaultLine != null) options.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, defaultLine);
+            }
+            if (usesPhoneRole()) {
+                var origin = new android.os.Bundle();
+                origin.putString(BridgeInCallService.RELAY_CALL, request);
+                options.putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, origin);
+                BridgeInCallService.expectRelayCall(request, number);
             }
             telecom.placeCall(Uri.fromParts("tel", number, null), options);
             RelayState.result(this, request, "Android received the request to dial.");
         } catch (RuntimeException error) {
+            BridgeInCallService.cancelExpectedRelayCall(request);
             RelayState.result(this, request, "Android could not place the call.");
         }
     }
@@ -765,18 +833,18 @@ public final class RelayService extends Service {
     private void sendHistory() throws JSONException {
         if (!History.canRead(this, "callHistory", Manifest.permission.READ_CALL_LOG)
                 && !History.canRead(this, "smsHistory", Manifest.permission.READ_SMS)) {
-            send("notice", new JSONObject().put("body", "Enable history and allow access in Bridge on Android."));
+            send("notice", new JSONObject().put("request", "history").put("body", "Enable history and allow access in Bridge on Android."));
             return;
         }
         JSONArray rows;
         try {
             rows = History.recent(this);
         } catch (RuntimeException error) {
-            send("notice", new JSONObject().put("body", "Android could not read its call or SMS history."));
+            send("notice", new JSONObject().put("request", "history").put("body", "Android could not read its call or SMS history."));
             return;
         }
         if (outgoing.size() + rows.length() + 2 >= 420) {
-            send("notice", new JSONObject().put("body", "The relay is busy. Try history sync again."));
+            send("notice", new JSONObject().put("request", "history").put("body", "The relay is busy. Try history sync again."));
             return;
         }
         send("history_start", new JSONObject());
@@ -826,7 +894,7 @@ public final class RelayService extends Service {
     private void sendContacts() throws JSONException {
         if (!RelayState.preferences(this).getBoolean("contacts", false)
                 || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            send("notice", new JSONObject().put("body", "Contact sync is disabled on Android."));
+            send("notice", new JSONObject().put("request", "contacts").put("body", "Contact sync is disabled on Android."));
             return;
         }
         // Assemble the bounded snapshot before replacing the iPhone’s current contacts.
@@ -842,11 +910,11 @@ public final class RelayService extends Service {
                 }
             }
         } catch (SecurityException error) {
-            send("notice", new JSONObject().put("body", "Android no longer allows access to contacts."));
+            send("notice", new JSONObject().put("request", "contacts").put("body", "Android no longer allows access to contacts."));
             return;
         }
         if (outgoing.size() + contacts.length() + 2 >= 420) {
-            send("notice", new JSONObject().put("body", "Relay is busy. Try contact sync again."));
+            send("notice", new JSONObject().put("request", "contacts").put("body", "Relay is busy. Try contact sync again."));
             return;
         }
         send("contacts_start", new JSONObject());
@@ -912,7 +980,15 @@ public final class RelayService extends Service {
         int end = Math.min(packet.length, cursor + payloadSize);
         byte[] chunk = Arrays.copyOfRange(packet, cursor, end);
         chunkSize = chunk.length;
-        if (server.notifyCharacteristicChanged(peer, eventCharacteristic, true, chunk) != BluetoothStatusCodes.SUCCESS) disconnect();
+        int status = server.notifyCharacteristicChanged(peer, eventCharacteristic, true, chunk);
+        if (status != BluetoothStatusCodes.SUCCESS) {
+            chunkSize = 0;
+            if (status == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY && ++transientSendFailures <= 5) {
+                handler.postDelayed(this::transmit, 35);
+            } else {
+                disconnect();
+            }
+        }
     }
 
     private void disconnect() {
@@ -923,6 +999,8 @@ public final class RelayService extends Service {
 
     private void reset() {
         authenticated = false;
+        var phone = BridgeInCallService.current();
+        if (phone != null) phone.refreshLocalPresentation();
         files.cancel("iPhone disconnected. File transfer stopped.", false);
         handler.removeCallbacks(deviceUpdates);
         deviceTools.stopRinging();
@@ -940,6 +1018,7 @@ public final class RelayService extends Service {
         payloadSize = 20;
         cursor = 0;
         chunkSize = 0;
+        transientSendFailures = 0;
         inbound = new Wire.Inbound();
         sent.clear();
         outgoing.clear();

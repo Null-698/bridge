@@ -44,10 +44,17 @@ public final class RootAudioMain {
     public static void main(String[] args) {
         int uid = Process.myUid();
         boolean wireless = uid == SHELL_UID && args.length == 3 && "--wireless".equals(args[0]);
-        if (!wireless && (uid != 0 || args.length != 0)) System.exit(1);
+        boolean check = uid == 0 && args.length == 1 && "--check".equals(args[0]);
+        if (!wireless && !check && (uid != 0 || args.length != 0)) System.exit(1);
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         try {
             Context context = systemContext();
+            if (check) {
+                if (context.getSystemService(AudioManager.class) == null) System.exit(3);
+                System.out.println("bridge-helper-ready");
+                System.exit(0);
+                return;
+            }
             new Thread(() -> run(context, args, wireless), "bridge-audio-session").start();
             Looper.loop();
         } catch (Exception error) {

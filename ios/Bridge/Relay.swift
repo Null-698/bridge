@@ -730,30 +730,41 @@ final class Relay: NSObject {
     }
 
     func syncContacts() {
-        guard connected, !syncing, !syncingHistory else { return }
+        guard connected, !syncing, !syncingHistory, send("contacts") else { return }
         syncing = true
-        send("contacts")
-        syncDeadline?.cancel()
-        syncDeadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(30))
-            guard !Task.isCancelled, let self, self.syncing else { return }
-            self.pendingContacts = nil
-            self.syncing = false
-            self.status = "Contact sync timed out. Try again with the phones nearby."
-        }
+        watchSyncProgress()
     }
 
     func syncHistory() {
         guard connected, !syncing, !syncingHistory, send("history") else { return }
         syncingHistory = true
+        watchSyncProgress()
+    }
+
+    private func watchSyncProgress() {
         syncDeadline?.cancel()
         syncDeadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(90))
-            guard !Task.isCancelled, let self, self.syncingHistory else { return }
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self, self.syncing || self.syncingHistory else { return }
+            self.status = self.syncing
+                ? "Contact sync timed out. Try again with the phones nearby."
+                : "History sync timed out. Try again with the phones nearby."
+            self.pendingContacts = nil
             self.pendingHistory = nil
+            self.syncing = false
             self.syncingHistory = false
-            self.status = "History sync timed out. Try again with the phones nearby."
         }
+    }
+
+    private func updateCapabilities(_ packet: Packet) {
+        canFiles = packet.canFiles == true
+        canAnswer = packet.canAnswer == true
+        canSendSMS = packet.canSendSMS == true
+        canDial = packet.canDial == true
+        canRootAudio = packet.canRootAudio == true
+        canManageCalls = packet.canManageCalls == true
+        negotiatedOpus = packet.opusAudio == true
+        androidBluetoothAudio = packet.bluetoothAudio == true
     }
 
     private func prepareCentral() {
@@ -878,14 +889,7 @@ final class Relay: NSObject {
                 pairingDeadline?.cancel()
                 paired = true
             }
-            canFiles = packet.canFiles == true
-            canAnswer = packet.canAnswer == true
-            canSendSMS = packet.canSendSMS == true
-            canDial = packet.canDial == true
-            canRootAudio = packet.canRootAudio == true
-            canManageCalls = packet.canManageCalls == true
-            negotiatedOpus = packet.opusAudio == true
-            androidBluetoothAudio = packet.bluetoothAudio == true
+            updateCapabilities(packet)
             connected = true
             hasConnected = true
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["bridge-separation"])
@@ -894,6 +898,8 @@ final class Relay: NSObject {
             return
         }
         switch packet.kind {
+        case "capabilities":
+            updateCapabilities(packet)
         case "file_offer", "file_open", "file_status":
             files.handle(packet)
         case "sms", "call":
@@ -991,8 +997,10 @@ final class Relay: NSObject {
                 }
             }
         case "contacts_start":
+            if syncing { watchSyncProgress() }
             if syncing { pendingContacts = [] }
         case "contact":
+            if syncing { watchSyncProgress() }
             if let number = packet.number, let name = packet.name, pendingContacts != nil {
                 pendingContacts?.append(Contact(name: name, number: number))
             }
@@ -1004,10 +1012,13 @@ final class Relay: NSObject {
             store = next
             pendingContacts = nil
             syncing = false
+            syncDeadline?.cancel()
             status = "Synced \(contacts.count) contact entries"
         case "history_start":
+            if syncingHistory { watchSyncProgress() }
             if syncingHistory { pendingHistory = [] }
         case "history_row":
+            if syncingHistory { watchSyncProgress() }
             if let id = packet.id, let kind = packet.historyType, let time = packet.time, pendingHistory != nil {
                 pendingHistory?.append(HistoryItem(id: id, type: kind, number: packet.number ?? "",
                                                    name: packet.name ?? "", body: packet.body ?? "",
@@ -1021,8 +1032,18 @@ final class Relay: NSObject {
             store = next
             pendingHistory = nil
             syncingHistory = false
+            syncDeadline?.cancel()
             status = "Synced \(history.count) history entries"
         case "notice":
+            if packet.request == "contacts" {
+                pendingContacts = nil
+                syncing = false
+                syncDeadline?.cancel()
+            } else if packet.request == "history" {
+                pendingHistory = nil
+                syncingHistory = false
+                syncDeadline?.cancel()
+            }
             if let text = packet.body { status = text }
             pendingContacts = nil
             pendingHistory = nil
@@ -1085,7 +1106,7 @@ final class Relay: NSObject {
                                 audioTransport: transport?.rawValue, audioID: audioID, audioCodec: audioCodec,
                                 account: account, subscription: subscription, fileId: file?.id, fileName: file?.name, fileSize: file?.size)
             let data = try wire.seal(packet)
-            let limit = max(1, min(20, device.maximumWriteValueLength(for: .withResponse)))
+            let limit = max(1, min(244, device.maximumWriteValueLength(for: .withResponse)))
             writes += stride(from: 0, to: data.count, by: limit).map { offset in
                 data.subdata(in: offset..<min(data.count, offset + limit))
             }

@@ -27,6 +27,10 @@ public final class MainActivity extends Activity {
     private static final int PHONE_ROLE = 4;
     private static final int SETUP_ACCESS = 5;
     private static final int SETUP_BLUETOOTH = 6;
+    private static final int FEATURE_ACCESS = 7;
+    private boolean rootRequestRunning;
+    private boolean changingRootSwitch;
+    private TextView rootStatus;
     private TextView fileStatus;
     private TextView hotspotStatus;
     private Button acceptFile;
@@ -103,6 +107,10 @@ public final class MainActivity extends Activity {
         addPage(appContent, fileTools());
         addPage(appContent, settings());
         setup = new BridgeSetup(this, ui, content);
+        for (Switch setting : new Switch[]{calls, sms, contacts, callerID, callHistory, smsHistory, deviceStatus,
+                answer, dial, sendSms, remoteRing, ussd, files, wirelessAudio}) {
+            setting.setOnCheckedChangeListener((view, checked) -> applyFeatureSetting(checked));
+        }
         footer.bringToFront();
         screen.setOnApplyWindowInsetsListener((view, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -383,16 +391,20 @@ public final class MainActivity extends Activity {
         var audio = section(page, "Call audio");
         audioSection = audio;
         rootAudio = toggle(audio, "Route active call audio using root", "rootAudio", false);
+        rootStatus = ui.body(rootAudio.isChecked() ? "Check root to verify access on this phone." : "Root audio is off.");
+        ui.add(audio, rootStatus, 6);
         rootAudio.setOnCheckedChangeListener((view, checked) -> {
-            if (!checked) return;
-            new AlertDialog.Builder(this)
-                    .setTitle("Enable root call audio?")
-                    .setMessage("When you choose iPhone audio during a call, Bridge uses your existing Android root manager to access both sides of the call. Audio is sent to the paired iPhone over Bluetooth, or Wi-Fi when you select it.")
-                    .setNegativeButton(getString(R.string.cancel), (dialog, which) -> rootAudio.setChecked(false))
-                    .setOnCancelListener(dialog -> rootAudio.setChecked(false))
-                    .setPositiveButton("Enable", null)
-                    .show();
+            if (changingRootSwitch) return;
+            if (!checked) {
+                RelayState.preferences(this).edit().putBoolean("rootVerified", false).apply();
+                rootStatus.setText("Root audio is off.");
+                updateSettings();
+                RelayService.settingsChanged();
+                return;
+            }
+            showRootConsent();
         });
+        action(audio, "Check root access", BridgeUi.Action.SECONDARY, this::showRootConsent);
         wirelessAudio = toggle(audio, "Route active call audio using Wireless debugging", "wirelessAudio", false);
         wirelessAudioStatus = ui.body("");
         ui.add(audio, wirelessAudioStatus, 6);
@@ -531,11 +543,106 @@ public final class MainActivity extends Activity {
         showPairingQR();
     }
 
-    private void applyRelaySettings() {
+    private void showRootConsent() { showRootConsent(false); }
+
+    void requestSetupRoot() { showRootConsent(false); }
+
+    void checkSetupAudio() {
+        if (RelayService.wirelessAudioReady()) {
+            setup.setStatus("Wireless debugging helper is connected. A live call is needed to check its audio route.");
+        } else if (rootAudio.isChecked()) {
+            requestRoot(false, false, true);
+        } else {
+            setup.setStatus("Enable root or connect the Wireless debugging helper before testing a call.");
+        }
+    }
+
+    private void showRootConsent(boolean startAfter) {
+        if (rootRequestRunning) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Request root access?")
+                .setMessage("Approve Bridge in your root manager. Bridge will use root for call audio, grant its own permissions for features you enabled, and ask Android to keep the relay out of battery optimization.")
+                .setNegativeButton(getString(R.string.cancel), (dialog, which) -> restoreRootSwitch())
+                .setOnCancelListener(dialog -> restoreRootSwitch())
+                .setPositiveButton("Request root", (dialog, which) -> requestRoot(true, startAfter, true))
+                .show();
+    }
+
+    private void restoreRootSwitch() {
+        changingRootSwitch = true;
+        rootAudio.setChecked(RelayState.preferences(this).getBoolean("rootVerified", false));
+        changingRootSwitch = false;
+    }
+
+    private void requestRoot(boolean setupBattery, boolean startAfter) {
+        requestRoot(setupBattery, startAfter, false);
+    }
+
+    private void requestRoot(boolean setupBattery, boolean startAfter, boolean verifyHelper) {
+        if (rootRequestRunning) return;
+        rootRequestRunning = true;
+        rootAudio.setEnabled(false);
+        rootStatus.setText("Waiting for your root manager…");
+        if (setup.isShowing()) setup.setStatus("Waiting for your root manager…");
+        var missing = relayPermissions();
+        new Thread(() -> {
+            var result = RootAccess.request(getApplicationContext(), missing, setupBattery, verifyHelper);
+            handler.post(() -> {
+                var options = RelayState.preferences(this);
+                options.edit().putBoolean("rootVerified", result.granted())
+                        .putBoolean("rootAudio", result.granted()).apply();
+                if (isDestroyed()) return;
+                rootRequestRunning = false;
+                rootAudio.setEnabled(true);
+                restoreRootSwitch();
+                String message = result.message();
+                if (result.granted() && verifyHelper) {
+                    message += result.helperReady() ? " Audio helper started. Test the route on a live call."
+                            : " The audio helper could not start on this phone.";
+                }
+                if (result.granted() && setupBattery) {
+                    message += result.batteryUnrestricted() ? " Battery optimization is off for Bridge."
+                            : " Review Bridge’s battery settings on Android.";
+                }
+                rootStatus.setText(message);
+                if (setup.isShowing()) setup.setStatus(message);
+                updateSettings();
+                RelayService.settingsChanged();
+                if (startAfter) applyRuntimePermissions(true);
+                else if (result.granted() && !setup.isShowing()) applyRuntimePermissions(false);
+            });
+        }, "bridge-root-access").start();
+    }
+
+    private void applyFeatureSetting(boolean enabled) {
         updateSettings();
+        RelayService.settingsChanged();
+        if (enabled && !setup.isShowing()) {
+            if (rootAudio.isChecked() && RelayState.preferences(this).getBoolean("rootVerified", false)
+                    && !relayPermissions().isEmpty()) requestRoot(false, false);
+            else applyRuntimePermissions(false);
+        }
+    }
+
+    private void applyRelaySettings() {
+        boolean approveRoot = rootAudio.isChecked() && !RelayState.preferences(this).getBoolean("rootVerified", false);
+        updateSettings();
+        if (approveRoot) {
+            showRootConsent(true);
+        } else if (rootAudio.isChecked() && !relayPermissions().isEmpty()) {
+            requestRoot(false, true);
+        } else {
+            applyRuntimePermissions(true);
+        }
+    }
+
+    private void applyRuntimePermissions(boolean startAfter) {
         var permissions = relayPermissions();
-        if (permissions.isEmpty()) startRelay();
-        else requestPermissions(permissions.toArray(new String[0]), ACCESS);
+        if (!permissions.isEmpty()) {
+            requestPermissions(permissions.toArray(new String[0]), startAfter ? ACCESS : FEATURE_ACCESS);
+        } else if (startAfter) {
+            startRelay();
+        }
     }
 
     private ArrayList<String> relayPermissions() {
@@ -672,6 +779,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         handler.post(updateFileStatus);
         var settings = RelayState.preferences(this);
+        RelayService.settingsChanged();
         showStatus(settings.getString("error", ""));
     }
 
@@ -689,13 +797,17 @@ public final class MainActivity extends Activity {
         }
         if (request == PHONE_ROLE && result == RESULT_OK) {
             answer.setChecked(true);
-            showStatus("Bridge is the default Phone app. Tap Start or update relay to enable remote controls.");
+            showStatus("Bridge is the default Phone app.");
         }
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == ACCESS) startRelay();
+        if (request == FEATURE_ACCESS) {
+            RelayService.settingsChanged();
+            if (!relayPermissions().isEmpty()) showStatus("Some features still need Android permissions.");
+        }
         if (request == SETUP_ACCESS && setup.isVisibleStep(BridgeSetup.Step.ACCESS)) {
             if (hasNearbyAccess()) setup.show(BridgeSetup.Step.BATTERY);
             else setup.setStatus("Allow Nearby devices to continue. You can also enable it from App permissions.");
@@ -709,7 +821,7 @@ public final class MainActivity extends Activity {
         RelayState.preferences(this).edit().putBoolean("calls", calls.isChecked())
                 .putBoolean("sms", sms.isChecked()).putBoolean("contacts", contacts.isChecked())
                 .putBoolean("answer", answer.isChecked()).putBoolean("sendSms", sendSms.isChecked())
-                .putBoolean("rootAudio", rootAudio.isChecked()).putBoolean("wirelessAudio", wirelessAudio.isChecked())
+                .putBoolean("rootAudio", RelayState.preferences(this).getBoolean("rootVerified", false) && rootAudio.isChecked()).putBoolean("wirelessAudio", wirelessAudio.isChecked())
                 .putBoolean("dial", dial.isChecked())
                 .putBoolean("files", files.isChecked()).putBoolean("deviceStatus", deviceStatus.isChecked()).putBoolean("remoteRing", remoteRing.isChecked())
                 .putBoolean("ussd", ussd.isChecked()).putBoolean("callerID", callerID.isChecked()).putBoolean("callHistory", callHistory.isChecked()).putBoolean("smsHistory", smsHistory.isChecked()).commit();
@@ -722,7 +834,6 @@ public final class MainActivity extends Activity {
         }
         RelayState.preferences(this).edit().putBoolean("running", true).remove("error").commit();
         var service = new Intent(this, RelayService.class);
-        stopService(service);
         startForegroundService(service);
         showStatus("Starting the relay…");
         status.postDelayed(() -> showStatus(RelayState.preferences(this).getString("error", "")), 800);

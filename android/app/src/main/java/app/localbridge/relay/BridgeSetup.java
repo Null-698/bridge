@@ -146,7 +146,9 @@ final class BridgeSetup {
     }
 
     private void audio(LinearLayout panel) {
-        panel.addView(ui.body("Set up call audio if you want to talk and listen on the iPhone. You can do this later in Settings."));
+        panel.addView(ui.body("Check the Android helper first. Then place a short call to someone you know and use Test Call Audio in Bridge on your iPhone to check the route and both directions."));
+        addButton(panel, "Request root access", BridgeUi.Action.SECONDARY, activity::requestSetupRoot);
+        addButton(panel, "Check audio helper", BridgeUi.Action.SECONDARY, activity::checkSetupAudio);
         addButton(panel, "Open call audio settings", BridgeUi.Action.SECONDARY, () -> {
             leave(false);
             activity.openSetupAudioSettings();

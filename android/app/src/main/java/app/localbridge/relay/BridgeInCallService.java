@@ -12,6 +12,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.telecom.Call;
@@ -21,6 +22,7 @@ import android.telecom.VideoProfile;
 import android.telephony.TelephonyManager;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
@@ -30,10 +32,14 @@ public final class BridgeInCallService extends InCallService {
     private static final String INCOMING_CHANNEL = "bridge-incoming-calls";
     private static final String ONGOING_CHANNEL = "bridge-ongoing-calls";
     private static final int NOTIFICATION_ID = 302;
+    static final String RELAY_CALL = "app.localbridge.relay.OUTGOING_REQUEST";
     private static BridgeInCallService current;
+    private record PendingRelayCall(String request, String number, long deadline) { }
+    private static PendingRelayCall pendingRelayCall;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinkedHashMap<Call, String> calls = new LinkedHashMap<>();
+    private final HashSet<Call> relayedOutgoing = new HashSet<>();
     private final HashMap<Call, Call.Callback> callbacks = new HashMap<>();
     private final HashMap<Call, Runnable> tones = new HashMap<>();
     private Runnable display;
@@ -43,6 +49,56 @@ public final class BridgeInCallService extends InCallService {
 
     static BridgeInCallService current() {
         return current;
+    }
+
+    static void expectRelayCall(String request, String number) {
+        pendingRelayCall = new PendingRelayCall(request, number, SystemClock.elapsedRealtime() + 10_000);
+    }
+
+    static void cancelExpectedRelayCall(String request) {
+        if (pendingRelayCall != null && pendingRelayCall.request().equals(request)) pendingRelayCall = null;
+    }
+
+    private static PendingRelayCall liveRelayRequest() {
+        if (pendingRelayCall != null && SystemClock.elapsedRealtime() >= pendingRelayCall.deadline()) pendingRelayCall = null;
+        return pendingRelayCall;
+    }
+
+    private void markRelayOrigin(Call call) {
+        var pending = liveRelayRequest();
+        if (pending == null) return;
+        var details = call.getDetails();
+        if (details.getCallDirection() != Call.Details.DIRECTION_OUTGOING || isPrivateCall(details)) return;
+        var origin = details.getIntentExtras();
+        var nested = origin == null ? null : origin.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS);
+        String token = origin == null ? null : origin.getString(RELAY_CALL);
+        if (token == null && nested != null) token = nested.getString(RELAY_CALL);
+        Uri handle = details.getHandle();
+        String number = handle == null || !"tel".equals(handle.getScheme()) ? ""
+                : android.telephony.PhoneNumberUtils.stripSeparators(handle.getSchemeSpecificPart());
+        if (pending.request().equals(token) || (token == null && pending.number().equals(number))) {
+            relayedOutgoing.add(call);
+            pendingRelayCall = null;
+        }
+    }
+
+    private boolean showLocally(Call call) {
+        return !relayedOutgoing.contains(call) || !RelayService.hasAuthenticatedPeer();
+    }
+
+    List<Entry> localEntries() {
+        if (!RelayService.hasAuthenticatedPeer()) return entries(false);
+        var hidden = new HashSet<String>();
+        for (Call call : relayedOutgoing) {
+            String id = calls.get(call);
+            if (id != null) hidden.add(id);
+        }
+        return entries(false).stream().filter(row -> !hidden.contains(row.id())).collect(java.util.stream.Collectors.toList());
+    }
+
+    void refreshLocalPresentation() {
+        updateNotification();
+        if (display != null) display.run();
     }
 
     @Override public void onCreate() {
@@ -78,12 +134,17 @@ public final class BridgeInCallService extends InCallService {
         var callback = callbacks.remove(call);
         if (callback != null) call.unregisterCallback(callback);
         calls.remove(call);
+        relayedOutgoing.remove(call);
         var tone = tones.remove(call);
         if (tone != null) main.removeCallbacks(tone);
         changed();
     }
 
     @Override public void onBringToForeground(boolean showDialpad) {
+        for (Call call : calls.keySet()) markRelayOrigin(call);
+        if (RelayService.hasAuthenticatedPeer()
+                && (liveRelayRequest() != null || !relayedOutgoing.isEmpty())
+                && calls.keySet().stream().noneMatch(this::showLocally)) return;
         var intent = new Intent(this, BridgeDialerActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (showDialpad) intent.putExtra("showDialpad", true);
@@ -94,6 +155,7 @@ public final class BridgeInCallService extends InCallService {
         for (var entry : callbacks.entrySet()) entry.getKey().unregisterCallback(entry.getValue());
         callbacks.clear();
         calls.clear();
+        relayedOutgoing.clear();
         if (current == this) current = null;
         changed();
         main.removeCallbacksAndMessages(null);
@@ -109,9 +171,9 @@ public final class BridgeInCallService extends InCallService {
     }
 
     private void changed() {
+        for (Call call : calls.keySet()) markRelayOrigin(call);
         RelayService.phoneCallsChanged(this);
-        updateNotification();
-        if (display != null) display.run();
+        refreshLocalPresentation();
     }
 
     List<Entry> entries(boolean remote) {
@@ -218,7 +280,7 @@ public final class BridgeInCallService extends InCallService {
     private void updateNotification() {
         var manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
-        var entries = entries(false);
+        var entries = localEntries();
         var ringing = entries.stream().filter(call -> call.state().equals("ringing")).findFirst().orElse(null);
         var focused = ringing;
         if (focused == null) focused = entries.stream().filter(call -> call.state().equals("active")).findFirst().orElse(null);

@@ -137,7 +137,7 @@ public final class BridgeDialerActivity extends Activity {
     private void renderCalls() {
         controls.removeAllViews();
         var service = observed;
-        var entries = service != null ? service.entries(false) : java.util.List.<BridgeInCallService.Entry>of();
+        var entries = service != null ? service.localEntries() : java.util.List.<BridgeInCallService.Entry>of();
         dialForm.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
         for (var call : entries) {
             var panel = ui.card(20);

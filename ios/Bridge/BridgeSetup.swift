@@ -103,6 +103,11 @@ struct BridgeSetupView: View {
                 Label("Android paired", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 Text("Keep Bridge running on Android. Call a number from Keypad or open Messages to use your Android SIM.")
+                NavigationLink {
+                    BridgeAudioSetupTest(relay: relay)
+                } label: {
+                    Label("Test Call Audio", systemImage: "waveform")
+                }
             } else {
                 Text("Pair again from Settings when both phones are nearby.")
             }
@@ -173,10 +178,11 @@ private struct BridgePairingControls: View {
     @State private var confirmingForget = false
     @State private var scanning = false
     @State private var scannerUnavailable = false
-    @State private var pairAfterScan = false
+    @State private var scannedCode: String?
+    @State private var openingPicker = false
 
     private var normalizedKey: String {
-        key.trimmingCharacters(in: .whitespacesAndNewlines)
+        (scannedCode ?? key).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -184,10 +190,16 @@ private struct BridgePairingControls: View {
             Label(relay.status, systemImage: relay.connected ? "checkmark.circle.fill" : "circle.dashed")
                 .accessibilityIdentifier("connection-status")
             if !relay.connected {
-                SecureField("Android pairing key", text: $key)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .font(.system(.body, design: .monospaced))
+                if scannedCode != nil {
+                    Label("Pairing code scanned", systemImage: "checkmark.circle")
+                        .foregroundStyle(.green)
+                    Button("Enter a key instead") { scannedCode = nil }
+                } else {
+                    SecureField("Android pairing key", text: $key)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .font(.system(.body, design: .monospaced))
+                }
             }
             if relay.paired {
                 if !relay.connected {
@@ -198,28 +210,25 @@ private struct BridgePairingControls: View {
                 Button("Scan pairing QR code", systemImage: "qrcode.viewfinder", action: scan)
                 Button(relay.usesSystemPicker ? LocalizedStringKey("Choose Android accessory") : LocalizedStringKey("Pair Android"),
                        systemImage: "iphone.radiowaves.left.and.right", action: pair)
-                    .disabled(!relay.pickerReady || normalizedKey.count != 32)
+                    .disabled(!relay.pickerReady || openingPicker || (try? Wire(code: normalizedKey)) == nil)
             }
         } footer: {
             if !relay.paired {
                 Text("Keep both phones nearby with Bluetooth on.")
             }
         }
-        .sheet(isPresented: $scanning, onDismiss: {
-            if pairAfterScan {
-                pairAfterScan = false
-                pair()
-            }
-        }) {
-            PairingScanner {
-                key = $0
-                pairAfterScan = true
+        .sheet(isPresented: $scanning) {
+            BridgePairingCamera { code in
+                scannedCode = code
+                key = ""
                 scanning = false
             }
-            .ignoresSafeArea()
         }
         .onChange(of: relay.connected) { _, connected in
-            if connected { key = "" }
+            if connected {
+                key = ""
+                scannedCode = nil
+            }
         }
         .alert("QR scanner unavailable", isPresented: $scannerUnavailable) {
             Button("OK", role: .cancel) {}
@@ -244,8 +253,140 @@ private struct BridgePairingControls: View {
     }
 
     private func pair() {
-        guard relay.pickerReady, !relay.paired, normalizedKey.count == 32 else { return }
         let code = normalizedKey
-        Task { await relay.pair(code: code) }
+        guard relay.pickerReady, !relay.paired, !openingPicker, (try? Wire(code: code)) != nil else { return }
+        openingPicker = true
+        Task {
+            defer { openingPicker = false }
+            await relay.pair(code: code)
+        }
+    }
+}
+
+
+private struct BridgeAudioSetupTest: View {
+    let relay: Relay
+    @AppStorage("callAudioTransport") private var transport: VoiceTransport = .bluetooth
+    @State private var microphoneTask: Task<Void, Never>?
+    @State private var microphoneAttempt: UUID?
+    @State private var heardMicrophone = false
+    @State private var microphoneStatus: LocalizedStringKey?
+    @State private var startedCallAudio = false
+    @State private var heardCaller = false
+    @State private var callerHeardMe = false
+
+    var body: some View {
+        Form {
+            Section("iPhone microphone") {
+                Text("Speak normally for a few seconds. Bridge checks the input level on this iPhone.")
+                Button("Check Microphone", systemImage: "mic") {
+                    microphoneTask = Task { await checkMicrophone() }
+                }
+                .disabled(microphoneTask != nil || relay.activeCall != nil || relay.audioRequested)
+                if let microphoneStatus {
+                    Text(microphoneStatus).foregroundStyle(.secondary)
+                }
+            }
+            Section("Live call") {
+                if !relay.connected {
+                    Label("Connect to Android first.", systemImage: "exclamationmark.circle")
+                } else if !relay.canRootAudio {
+                    Label("Enable root audio or connect the audio helper in Bridge on Android.",
+                          systemImage: "exclamationmark.circle")
+                } else if relay.activeCall == nil {
+                    Text("Place a short call to someone you know on Android. Come back here when they answer.")
+                } else {
+                    Picker("Connection", selection: $transport) {
+                        ForEach(VoiceTransport.allCases) { option in Text(option.title).tag(option) }
+                    }
+                    .disabled(relay.audioRequested)
+                    Button("Use iPhone Audio", systemImage: "waveform") {
+                        startedCallAudio = true
+                        Task { await relay.startCallAudio(transport: transport) }
+                    }
+                    .disabled(relay.audioRequested || microphoneTask != nil)
+                    if let status = relay.audioStatus {
+                        Text(status).foregroundStyle(.secondary)
+                    }
+                    if relay.audioRunning {
+                        let route = AVAudioSession.sharedInstance().currentRoute
+                        LabeledContent("iPhone input", value: route.inputs.map(\.portName).joined(separator: ", "))
+                        LabeledContent("iPhone output", value: route.outputs.map(\.portName).joined(separator: ", "))
+                        Toggle("I can hear the other person", isOn: $heardCaller)
+                        Toggle("The other person can hear me", isOn: $callerHeardMe)
+                        if heardCaller && callerHeardMe {
+                            Label("Both directions confirmed", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Test Call Audio")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: relay.audioRunning) { _, running in
+            if !running {
+                heardCaller = false
+                callerHeardMe = false
+            }
+        }
+        .onDisappear {
+            microphoneTask?.cancel()
+            if startedCallAudio && relay.audioRequested { relay.leaveCallAudio() }
+        }
+    }
+
+    @MainActor
+    private func checkMicrophone() async {
+        defer { microphoneTask = nil }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            microphoneStatus = "Allow microphone access in iPhone Settings."
+            return
+        }
+        guard !Task.isCancelled, relay.activeCall == nil, !relay.audioRequested else { return }
+        let session = AVAudioSession.sharedInstance()
+        let engine = AVAudioEngine()
+        let attempt = UUID()
+        var activated = false
+        var installed = false
+        microphoneAttempt = attempt
+        heardMicrophone = false
+        defer {
+            microphoneAttempt = nil
+            if installed { engine.inputNode.removeTap(onBus: 0) }
+            engine.stop()
+            if activated && !relay.audioRequested && relay.activeCall == nil {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+        do {
+            try session.setCategory(.record, mode: .measurement)
+            try session.setActive(true)
+            activated = true
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.channelCount > 0, format.sampleRate > 0 else {
+                microphoneStatus = "No iPhone microphone input is available."
+                return
+            }
+            input.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
+                guard let samples = buffer.floatChannelData?.pointee else { return }
+                for index in 0..<Int(buffer.frameLength) where abs(samples[index]) >= 0.015 {
+                    Task { @MainActor in
+                        if microphoneAttempt == attempt { heardMicrophone = true }
+                    }
+                    return
+                }
+            }
+            installed = true
+            try engine.start()
+            microphoneStatus = "Listening for microphone input…"
+            try await Task.sleep(for: .seconds(4))
+            microphoneStatus = heardMicrophone ? "Microphone input detected." : "No input detected. Speak closer and try again."
+        } catch is CancellationError {
+            return
+        } catch {
+            microphoneStatus = "Couldn’t start the iPhone microphone."
+        }
     }
 }

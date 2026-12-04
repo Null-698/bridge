@@ -14,7 +14,7 @@ public final class SmsReceiver extends BroadcastReceiver {
         var settings = RelayState.preferences(context);
         if (!settings.getBoolean("running", false) || !settings.getBoolean("sms", false)) return;
         SmsMessage[] messages = Telephony.Sms.Intents.getMessagesFromIntent(intent);
-        if (messages.length == 0) return;
+        if (messages == null || messages.length == 0) return;
         StringBuilder body = new StringBuilder();
         for (SmsMessage part : messages) {
             if (part != null && part.getDisplayMessageBody() != null) body.append(part.getDisplayMessageBody());

@@ -1016,33 +1016,108 @@ private struct EventRow: View {
 }
 
 
-struct PairingScanner: UIViewControllerRepresentable {
+struct BridgePairingCamera: View {
     let onCode: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var code: String?
+    @State private var scannerFailed = false
+    @State private var attempt = UUID()
 
-    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+    var body: some View {
+        NavigationStack {
+            Group {
+                if scannerFailed {
+                    ContentUnavailableView("Camera unavailable", systemImage: "camera",
+                                           description: Text("Allow camera access or enter the Android pairing key manually."))
+                } else {
+                    PairingScanner(onCode: { code = $0 }, onFailure: { scannerFailed = true })
+                        .id(attempt)
+                        .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let code {
+                    VStack(spacing: 12) {
+                        Label("Pairing code found", systemImage: "checkmark.circle.fill")
+                        Button("Use this code") { onCode(code) }
+                            .buttonStyle(.borderedProminent)
+                        Button("Scan again") {
+                            self.code = nil
+                            attempt = UUID()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(.bar)
+                }
+            }
+            .navigationTitle("Scan Android pairing code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+    }
+}
 
-    func makeUIViewController(context: Context) -> DataScannerViewController {
+private struct PairingScanner: UIViewControllerRepresentable {
+    let onCode: (String) -> Void
+    let onFailure: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode, onFailure: onFailure) }
+
+    func makeUIViewController(context: Context) -> CameraHost {
+        let host = CameraHost()
+        host.scanner.delegate = context.coordinator
+        host.onFailure = onFailure
+        host.canScan = { [weak coordinator = context.coordinator] in coordinator?.finished == false }
+        return host
+    }
+
+    func updateUIViewController(_ host: CameraHost, context: Context) {}
+
+    final class CameraHost: UIViewController {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
-                                                qualityLevel: .balanced, recognizesMultipleItems: false,
-                                                isHighlightingEnabled: true)
-        scanner.delegate = context.coordinator
-        return scanner
-    }
+                                               qualityLevel: .balanced, recognizesMultipleItems: false,
+                                               isHighlightingEnabled: true)
+        var onFailure: (() -> Void)?
+        var canScan: (() -> Bool)?
 
-    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
-        if !scanner.isScanning && !context.coordinator.finished { try? scanner.startScanning() }
-    }
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            addChild(scanner)
+            scanner.view.frame = view.bounds
+            scanner.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(scanner.view)
+            scanner.didMove(toParent: self)
+        }
 
-    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
-        scanner.stopScanning()
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard canScan?() == true, !scanner.isScanning else { return }
+            do { try scanner.startScanning() } catch { onFailure?() }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            scanner.stopScanning()
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onCode: (String) -> Void
+        let onFailure: () -> Void
         var finished = false
 
-        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+        init(onCode: @escaping (String) -> Void, onFailure: @escaping () -> Void) {
+            self.onCode = onCode
+            self.onFailure = onFailure
+        }
+
+        func dataScanner(_ scanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            if !finished { onFailure() }
+        }
 
         func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
             guard !finished else { return }
@@ -1052,7 +1127,6 @@ struct PairingScanner: UIViewControllerRepresentable {
                 let key = String(value.dropFirst("bridge-pair:".count))
                 guard (try? Wire(code: key)) != nil else { continue }
                 finished = true
-                scanner.stopScanning()
                 onCode(key)
                 return
             }
