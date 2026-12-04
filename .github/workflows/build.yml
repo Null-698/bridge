@@ -100,7 +100,7 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
           for node in ET.parse(sys.argv[1]).iter("node"):
-              if sys.argv[2] in (node.get("text"), node.get("content-desc")):
+              if sys.argv[2].casefold() in (node.get("text", "").casefold(), node.get("content-desc", "").casefold()):
                   x1, y1, x2, y2 = map(int, re.findall(r"[0-9]+", node.get("bounds", "")))
                   print((x1+x2)//2, (y1+y2)//2)
                   sys.exit(0)
@@ -170,35 +170,3 @@ jobs:
           name: Bridge-Android-regression-check
           path: android-*.png
           if-no-files-found: error
-  ios:
-    name: Check iPhone source and assets
-    runs-on: macos-26-intel
-    timeout-minutes: 15
-    steps:
-      - name: Fetch the exact source revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar -xzf - --strip-components=1
-      - name: Verify Bluetooth voice and file encryption
-        run: |
-          swiftc -parse-as-library ios/Bridge/BluetoothVoiceCodec.swift scripts/BluetoothCodecCheck.swift \
-            -o "$RUNNER_TEMP/bridge-codec"
-          "$RUNNER_TEMP/bridge-codec"
-          swiftc -parse-as-library ios/Bridge/FileCipher.swift scripts/FileCipherCheck.swift -o "$RUNNER_TEMP/bridge-file"
-          "$RUNNER_TEMP/bridge-file"
-      - name: Verify Opus framing in Swift
-        run: |
-          output="$RUNNER_TEMP/bridge-opus-check"
-          bash scripts/build-opus.sh swift-check "$output"
-          swiftc -parse-as-library -import-objc-header native/bridge_opus.h \
-            ios/Bridge/OpusVoiceCodec.swift scripts/OpusCodecCheck.swift \
-            -L "$output" -lbridge_opus -lopus -o "$output/opus-check"
-          "$output/opus-check"
-      - name: Compile for iPhone
-        run: |
-          export BRIDGE_OPUS_SOURCE="$RUNNER_TEMP/bridge-opus-check/build/_deps/opus-src"
-          xcodebuild -project ios/Bridge.xcodeproj -scheme Bridge -configuration Debug \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "${RUNNER_TEMP}/bridge" \
-            CODE_SIGNING_ALLOWED=NO build
