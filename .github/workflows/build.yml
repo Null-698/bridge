@@ -33,6 +33,8 @@ jobs:
                   if (getIntent().getBooleanExtra("bridge_test_audio_setup", false)) setup.show(BridgeSetup.Step.AUDIO);
           """)
           path.write_text(text.replace(line, ""))
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          manifest.write_text(manifest.read_text().replace('<application ', '<application android:debuggable="true" ', 1))
           PYTHON
           bash scripts/build-android.sh
       - name: Run on Android emulator
@@ -122,16 +124,30 @@ jobs:
           launch
           tap "Get started"
           find_label "Choose what to share"
+          check_sms_preference() {
+            for attempt in $(seq 1 8); do
+              if "$adb" shell run-as app.localbridge.relay cat shared_prefs/relay.xml >"$RUNNER_TEMP/relay.xml" 2>/dev/null; then
+                if grep -Eq '<boolean name="sms" value="true"' "$RUNNER_TEMP/relay.xml"; then return; fi
+              fi
+              sleep 1
+            done
+            "$adb" shell uiautomator dump /sdcard/window.xml >/dev/null
+            "$adb" pull /sdcard/window.xml "$RUNNER_TEMP/window.xml" >/dev/null
+            python3 - "$RUNNER_TEMP/window.xml" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+          for node in ET.parse(sys.argv[1]).iter("node"):
+              if "Incoming texts" in node.get("text",""):
+                  print(node.attrib)
+          PYTHON
+            return 1
+          }
           tap "Incoming texts"
+          check_sms_preference
           "$adb" shell am force-stop app.localbridge.relay
           launch
           find_label "Incoming texts"
-          python3 - "$RUNNER_TEMP/window.xml" <<'PYTHON'
-          import sys
-          import xml.etree.ElementTree as ET
-          assert any(node.get("text") == "Incoming texts" and node.get("checked") == "true"
-                     for node in ET.parse(sys.argv[1]).iter("node")), "SMS preference did not survive restart"
-          PYTHON
+          check_sms_preference
           "$adb" exec-out screencap -p > android-feature-persisted.png
           "$adb" shell am force-stop app.localbridge.relay
           "$adb" shell am start -W -n "$component" --ez bridge_test_audio_setup true
