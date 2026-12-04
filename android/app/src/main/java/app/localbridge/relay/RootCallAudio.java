@@ -199,7 +199,7 @@ final class RootCallAudio {
             }
             if (allowRoot && !closed.get()) {
                 var process = new ProcessBuilder("su", "-c", WirelessDebugAudio.helperCommand(apk, ""))
-                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                        .redirectError(new java.io.File("/dev/null")).start();
                 if (relayAudio(new PcmLink(process.getInputStream(), process.getOutputStream(),
                         process::destroy, "root"))) return;
                 finish("The root helper couldn’t open both cellular audio endpoints. Check Android’s root prompt.");
