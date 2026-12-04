@@ -35,7 +35,7 @@ final class RootAccess {
         java.lang.Process process = null;
         try {
             process = new ProcessBuilder("su", "-c", command.toString())
-                    .redirectError(java.lang.ProcessBuilder.Redirect.DISCARD).start();
+                    .redirectError(new java.io.File("/dev/null")).start();
             if (!process.waitFor(45, TimeUnit.SECONDS)) {
                 return new Result(false, false, false, "Root request timed out. Check your root manager and try again.");
             }
